@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import { get as httpsGet } from "node:https";
-import { createHash } from "node:crypto";
 import { bindingCookie, lineConfig, readBinding } from "@/lib/line";
 import { getAdminSupabase } from "@/lib/supabase";
 
@@ -36,10 +35,8 @@ function checkBotProfile(userId: string, authorization: string) {
 export async function GET(request: NextRequest) {
   const config = lineConfig();
   const params = request.nextUrl.searchParams;
-  let comparison: "same" | "different" | undefined;
   const finish = (status: string, clear = false) => {
     const target = new URL("/?lineReminder=" + status, config?.callback ?? request.url);
-    if (comparison) target.searchParams.set("lineAccountCheck", comparison);
     const response = NextResponse.redirect(target);
     if (clear) response.cookies.set(bindingCookie, "", { path: "/api/line", maxAge: 0 });
     return response;
@@ -65,28 +62,16 @@ export async function GET(request: NextRequest) {
     ]);
     const friendshipBody = friendship.ok ? await friendship.json().catch(() => undefined) : undefined;
     const friendFlag = friendshipBody?.friendFlag;
-    console.info("[line-binding] friendship check", {
-      status: friendship.status,
-      friendFlag: typeof friendFlag === "boolean" ? friendFlag : "missing"
-    });
     if (!profile.ok || !friendship.ok || typeof friendFlag !== "boolean") return finish("failed", true);
     const { userId } = await profile.json();
     if (typeof userId !== "string" || !/^U[a-f0-9]{32}$/i.test(userId)) return finish("failed", true);
-    if (binding.comparison) {
-      const digest = createHash("sha256").update(binding.comparison.salt + userId).digest("hex");
-      comparison = digest === binding.comparison.digest ? "same" : "different";
-      console.info("[line-binding] diagnostic account match", { same: comparison === "same" });
-      if (comparison === "different") return finish("failed", true);
-    }
     if (!friendFlag) {
       const botHeaders = { Authorization: "Bearer " + config.botToken };
       const bot = await fetch("https://api.line.me/v2/bot/info", { headers: botHeaders, cache: "no-store" });
       const matchesOfficialAccount = bot.ok && (await bot.json()).basicId === "@151wgocn";
-      console.info("[line-binding] notification account check", { status: bot.status, matchesOfficialAccount });
       if (!matchesOfficialAccount) return finish("failed", true);
 
       const botProfile = await checkBotProfile(userId, botHeaders.Authorization);
-      console.info("[line-binding] notification profile check", botProfile);
       if (!botProfile.sameUser) return finish(botProfile.status === 404 ? "friend" : "failed");
     }
     const { data, error } = await getAdminSupabase().from("loan_line_reminders")
