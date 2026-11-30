@@ -4,11 +4,26 @@ import { getAdminSupabase } from "@/lib/supabase";
 
 const endpoint = "https://api.line.me/v2/bot/message";
 const taiwanDate = new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", dateStyle: "short" });
+const dayMs = 24 * 60 * 60 * 1000;
+const taipeiOffsetMs = 8 * 60 * 60 * 1000;
+const haltStatuses = [401, 403, 429];
 
-export function formatLineOverdueReminder(books: { title: string; due_at: string }[]) {
+type ReminderBook = { title: string; due_at: string };
+type ReminderKind = "overdue" | "due-soon";
+type ReminderConfig = { botToken: string; callback: string; secret: string };
+
+function formatReminderBooks(intro: string, books: ReminderBook[]) {
   const lines = books.map((book) => `・${book.title}（應還 ${taiwanDate.format(new Date(book.due_at))}）`);
-  const fullText = "借書逾期提醒\n請儘速歸還，如未閱讀完畢，請按續借。\n\n" + lines.join("\n");
+  const fullText = intro + "\n\n" + lines.join("\n");
   return fullText.length > 4900 ? fullText.slice(0, 4800) + "\n…請至借書系統查看其餘書籍。" : fullText;
+}
+
+export function formatLineOverdueReminder(books: ReminderBook[]) {
+  return formatReminderBooks("借書逾期提醒\n請儘速歸還，如未閱讀完畢，請按續借。", books);
+}
+
+export function formatLineDueSoonReminder(books: ReminderBook[]) {
+  return formatReminderBooks("借書即將到期提醒\n以下書籍將於 3 天後到期，請記得在到期日前歸還。", books);
 }
 
 export async function remainingFreeLineMessages(headers: { Authorization: string }) {
@@ -56,12 +71,86 @@ export function pushLineReminder(headers: { Authorization: string }, user: strin
   }).catch(() => null);
 }
 
-export async function sendLineReminders(config: { botToken: string; callback: string; secret: string }) {
+async function sendReminderBatch(
+  supabase: ReturnType<typeof getAdminSupabase>,
+  config: ReminderConfig,
+  users: string[],
+  kind: ReminderKind,
+  limit: number,
+  deadline: number
+) {
+  const headers = { Authorization: "Bearer " + config.botToken };
+  const overdue = kind === "overdue";
+  const claimProcedure = overdue ? "claim_line_reminder" : "claim_line_due_soon_reminder";
+  let sent = 0;
+  let failed = 0;
+  let halted = false;
+  for (const user of users) {
+    if (sent + failed >= limit || Date.now() >= deadline) break;
+    const claim = randomUUID();
+    const { data: books, error: claimError } = await supabase.rpc(claimProcedure, {
+      target_user: user, claim_id: claim
+    });
+    if (claimError) throw claimError;
+    if (!books?.length) continue;
+
+    let renewalUrl: string | undefined;
+    if (overdue) {
+      const renewalPage = new URL("/line/renew", config.callback);
+      renewalPage.hash = new URLSearchParams({ ticket: createRenewalTicket(claim, config.secret) }).toString();
+      renewalUrl = renewalPage.href;
+    }
+    const message = overdue ? formatLineOverdueReminder(books) : formatLineDueSoonReminder(books);
+    const response = await pushLineReminder(headers, user, message, claim, renewalUrl);
+    if (response?.ok) {
+      sent++;
+    } else {
+      failed++;
+      // Only release explicit rejections. An interrupted request may have been accepted.
+      if (response && (response.status === 400 || haltStatuses.includes(response.status))) {
+        const { error: releaseError } = await supabase.from("loan_line_reminders")
+          .update(overdue ? { reminder_claim: null } : { due_soon_for: null, due_soon_claim: null })
+          .eq(overdue ? "reminder_claim" : "due_soon_claim", claim);
+        if (releaseError) throw releaseError;
+      }
+      if (response && haltStatuses.includes(response.status)) {
+        halted = true;
+        break;
+      }
+    }
+  }
+  return { sent, failed, halted };
+}
+
+async function dueSoonRecipients(supabase: ReturnType<typeof getAdminSupabase>, limit: number, deadline: number) {
+  // Taipei uses UTC+8 year-round. Shift to its calendar before finding midnight three dates ahead.
+  const day = Math.floor((Date.now() + taipeiOffsetMs) / dayMs) + 3;
+  const start = new Date(day * dayMs - taipeiOffsetMs);
+  const end = new Date(start.getTime() + dayMs);
+  const users = new Set<string>();
+  const pageSize = 500;
+  for (let offset = 0; users.size < limit && Date.now() < deadline; offset += pageSize) {
+    const { data, error } = await supabase.from("loan_line_reminders")
+      .select("line_user_id, due_soon_for, loans!inner(due_at, returned_at)")
+      .is("loans.returned_at", null)
+      .gte("loans.due_at", start.toISOString()).lt("loans.due_at", end.toISOString())
+      .order("loan_id").range(offset, offset + pageSize - 1);
+    if (error) throw error;
+    for (const row of data) {
+      const loan = Array.isArray(row.loans) ? row.loans[0] : row.loans;
+      if (loan && row.due_soon_for !== loan.due_at) users.add(row.line_user_id);
+      if (users.size >= limit) break;
+    }
+    if (data.length < pageSize) break;
+  }
+  return [...users];
+}
+
+export async function sendLineReminders(config: ReminderConfig) {
   const supabase = getAdminSupabase();
   const headers = { Authorization: "Bearer " + config.botToken };
-  const renewalPage = new URL("/line/renew", config.callback);
   const remaining = await remainingFreeLineMessages(headers);
-  if (!remaining) return { sent: 0, failed: 0, skipped: "quota" };
+  if (!remaining) return { sent: 0, failed: 0, dueSoon: { sent: 0, failed: 0 }, skipped: "quota" };
 
   const { data, error } = await supabase.from("loan_line_reminders")
     .select("line_user_id, loans!inner(due_at, returned_at)")
@@ -69,32 +158,15 @@ export async function sendLineReminders(config: { botToken: string; callback: st
     .lt("loans.due_at", new Date().toISOString())
     .order("loan_id").limit(1000);
   if (error) throw error;
-  const users = [...new Set(data.map((row) => row.line_user_id))].slice(0, remaining);
-  let sent = 0;
-  let failed = 0;
+  const users = [...new Set(data.map((row) => row.line_user_id))];
   const deadline = Date.now() + 35_000;
-  for (const user of users) {
-    if (Date.now() >= deadline) break;
-    const claim = randomUUID();
-    const { data: books, error: claimError } = await supabase.rpc("claim_line_reminder", {
-      target_user: user, claim_id: claim
-    });
-    if (claimError) throw claimError;
-    if (!books?.length) continue;
-    renewalPage.hash = new URLSearchParams({ ticket: createRenewalTicket(claim, config.secret) }).toString();
-    const response = await pushLineReminder(headers, user, formatLineOverdueReminder(books), claim, renewalPage.href);
-    if (response?.ok) {
-      sent++;
-    } else {
-      failed++;
-      // Only release explicit rejections. An interrupted request may have been accepted.
-      if (response && [400, 401, 403, 429].includes(response.status)) {
-        const { error: releaseError } = await supabase.from("loan_line_reminders")
-          .update({ reminder_claim: null }).eq("reminder_claim", claim);
-        if (releaseError) throw releaseError;
-      }
-      if (response && [401, 403, 429].includes(response.status)) break;
-    }
+  const { sent, failed, halted } = await sendReminderBatch(supabase, config, users, "overdue", remaining, deadline);
+  const dueSoonLimit = remaining - sent - failed;
+  if (halted || dueSoonLimit <= 0 || Date.now() >= deadline) {
+    return { sent, failed, dueSoon: { sent: 0, failed: 0 } };
   }
-  return { sent, failed };
+
+  const dueSoonUsers = await dueSoonRecipients(supabase, dueSoonLimit, deadline);
+  const dueSoon = await sendReminderBatch(supabase, config, dueSoonUsers, "due-soon", dueSoonLimit, deadline);
+  return { sent, failed, dueSoon: { sent: dueSoon.sent, failed: dueSoon.failed } };
 }
