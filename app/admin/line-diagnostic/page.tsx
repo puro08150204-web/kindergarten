@@ -9,6 +9,27 @@ export default function LineDiagnostic() {
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
 
+  async function openLine(payload: { salt: string; digest: string } | { mode: "reauthorize" }) {
+    const response = await fetch("/api/admin/line-diagnostic", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    window.location.assign(result.url);
+  }
+
+  async function reauthorize() {
+    setBusy(true);
+    setError("");
+    try {
+      await openLine({ mode: "reauthorize" });
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "無法啟動 LINE 授權。");
+      setBusy(false);
+    }
+  }
+
   async function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -23,13 +44,7 @@ export default function LineDiagnostic() {
     try {
       const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
       const digest = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(salt + id))));
-      const response = await fetch("/api/admin/line-diagnostic", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ salt, digest })
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error);
-      window.location.assign(result.url);
+      await openLine({ salt, digest });
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "無法啟動診斷。");
       setBusy(false);
@@ -38,14 +53,17 @@ export default function LineDiagnostic() {
 
   return (
     <main className="mx-auto max-w-lg p-6">
-      <h1 className="text-xl font-bold">LINE 測試帳號比對</h1>
+      <h1 className="text-xl font-bold">LINE 測試借閱</h1>
+      <button className="my-3 rounded bg-leaf p-2 text-white" disabled={busy} onClick={reauthorize}>
+        用原本的測試借閱重新授權
+      </button>
+      {error && <p role="alert">{error}</p>}
       <p className="my-3">貼上 LINE Developers 的 Your user ID。原始值只在此分頁處理。</p>
       <form className="grid gap-3" onSubmit={start} autoComplete="off">
         <label className="grid gap-1">
           Your user ID
           <input className="rounded border p-2" ref={input} type="password" autoComplete="off" required />
         </label>
-        {error && <p role="alert">{error}</p>}
         <button className="rounded bg-leaf p-2 text-white" disabled={busy}>開始比對並前往 LINE 授權</button>
       </form>
     </main>

@@ -14,5 +14,6 @@ export function GET(request: NextRequest) {
     response_type: "code", client_id: config.id, redirect_uri: config.callback,
     state: binding.state, scope: "profile", bot_prompt: "aggressive"
   }).toString();
+  if (retry || params.get("consent") === "1") url.searchParams.set("prompt", "consent");
   return NextResponse.redirect(url);
 }
