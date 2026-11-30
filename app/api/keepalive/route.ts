@@ -33,7 +33,7 @@ export async function GET(request: Request) {
     }
 
     const config = lineConfig();
-    const reminders = config ? await sendLineReminders(config.botToken) : undefined;
+    const reminders = config ? await sendLineReminders(config) : undefined;
     return NextResponse.json({
       ok: true,
       reminders,

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createRenewalTicket } from "@/lib/line-renewal-ticket";
 import { getAdminSupabase } from "@/lib/supabase";
 
 const endpoint = "https://api.line.me/v2/bot/message";
@@ -6,7 +7,7 @@ const taiwanDate = new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", d
 
 export function formatLineOverdueReminder(books: { title: string; due_at: string }[]) {
   const lines = books.map((book) => `・${book.title}（應還 ${taiwanDate.format(new Date(book.due_at))}）`);
-  const fullText = "借書逾期提醒\n以下書籍還未歸還，請找時間帶回園所。\n\n" + lines.join("\n");
+  const fullText = "借書逾期提醒\n請儘速歸還，如未閱讀完畢，請按續借。\n\n" + lines.join("\n");
   return fullText.length > 4900 ? fullText.slice(0, 4800) + "\n…請至借書系統查看其餘書籍。" : fullText;
 }
 
@@ -25,18 +26,40 @@ export async function remainingFreeLineMessages(headers: { Authorization: string
   return Math.max(0, 200 - totalUsage);
 }
 
-export function pushLineReminder(headers: { Authorization: string }, user: string, message: string, claim: string) {
+export function pushLineReminder(headers: { Authorization: string }, user: string, message: string, claim: string, renewalUrl?: string) {
+  const lineMessage = renewalUrl ? {
+    type: "flex",
+    altText: "借書逾期提醒｜請儘速歸還，如未閱讀完畢，請按續借。",
+    contents: {
+      type: "bubble",
+      body: {
+        type: "box", layout: "vertical", spacing: "md",
+        contents: [
+          { type: "text", text: "借書逾期提醒", weight: "bold", size: "lg", wrap: true },
+          { type: "text", text: message.slice("借書逾期提醒\n".length), wrap: true, size: "sm" }
+        ]
+      },
+      footer: {
+        type: "box", layout: "vertical",
+        contents: [
+          { type: "button", style: "primary", color: "#28664B", height: "sm",
+            action: { type: "uri", label: "續借", uri: renewalUrl } }
+        ]
+      }
+    }
+  } : { type: "text", text: message };
   return fetch(endpoint + "/push", {
     method: "POST",
     headers: { ...headers, "Content-Type": "application/json", "X-Line-Retry-Key": claim },
-    body: JSON.stringify({ to: user, messages: [{ type: "text", text: message }] }),
+    body: JSON.stringify({ to: user, messages: [lineMessage] }),
     signal: AbortSignal.timeout(5000)
   }).catch(() => null);
 }
 
-export async function sendLineReminders(token: string) {
+export async function sendLineReminders(config: { botToken: string; callback: string; secret: string }) {
   const supabase = getAdminSupabase();
-  const headers = { Authorization: "Bearer " + token };
+  const headers = { Authorization: "Bearer " + config.botToken };
+  const renewalPage = new URL("/line/renew", config.callback);
   const remaining = await remainingFreeLineMessages(headers);
   if (!remaining) return { sent: 0, failed: 0, skipped: "quota" };
 
@@ -58,7 +81,8 @@ export async function sendLineReminders(token: string) {
     });
     if (claimError) throw claimError;
     if (!books?.length) continue;
-    const response = await pushLineReminder(headers, user, formatLineOverdueReminder(books), claim);
+    renewalPage.hash = new URLSearchParams({ ticket: createRenewalTicket(claim, config.secret) }).toString();
+    const response = await pushLineReminder(headers, user, formatLineOverdueReminder(books), claim, renewalPage.href);
     if (response?.ok) {
       sent++;
     } else {
