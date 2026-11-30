@@ -283,9 +283,13 @@ export default function HomePage() {
       expired: "LINE 綁定連結已逾時，借閱仍然有效。",
       failed: "LINE 提醒設定未完成，借閱仍然有效。"
     };
-    setLineNotice({ tone: result === "enabled" ? "good" : "bad", text: messages[result] ?? messages.failed });
+    const accountCheck = url.searchParams.get("lineAccountCheck");
+    const comparison = accountCheck === "same" ? "帳號比對相同。" :
+      accountCheck === "different" ? "帳號比對不同。" : "";
+    setLineNotice({ tone: result === "enabled" ? "good" : "bad", text: comparison + (messages[result] ?? messages.failed) });
     setCanRetryLine(result === "friend");
     url.searchParams.delete("lineReminder");
+    url.searchParams.delete("lineAccountCheck");
     window.history.replaceState(window.history.state, "", url);
   }, []);
 

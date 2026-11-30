@@ -1,0 +1,53 @@
+"use client";
+
+import { useRef, useState, type FormEvent } from "react";
+
+const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+export default function LineDiagnostic() {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+
+  async function start(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const id = input.current?.value.trim() ?? "";
+    if (!/^U[a-fA-F0-9]{32}$/.test(id)) {
+      setError("請填入 LINE Developers 的 Your user ID。");
+      return;
+    }
+    form.reset();
+    setBusy(true);
+    setError("");
+    try {
+      const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
+      const digest = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(salt + id))));
+      const response = await fetch("/api/admin/line-diagnostic", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ salt, digest })
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error);
+      window.location.assign(result.url);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "無法啟動診斷。");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="mx-auto max-w-lg p-6">
+      <h1 className="text-xl font-bold">LINE 測試帳號比對</h1>
+      <p className="my-3">貼上 LINE Developers 的 Your user ID。原始值只在此分頁處理。</p>
+      <form className="grid gap-3" onSubmit={start} autoComplete="off">
+        <label className="grid gap-1">
+          Your user ID
+          <input className="rounded border p-2" ref={input} type="password" autoComplete="off" required />
+        </label>
+        {error && <p role="alert">{error}</p>}
+        <button className="rounded bg-leaf p-2 text-white" disabled={busy}>開始比對並前往 LINE 授權</button>
+      </form>
+    </main>
+  );
+}
