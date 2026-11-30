@@ -4,7 +4,9 @@ import { bindingCookie, lineConfig, readBinding } from "@/lib/line";
 export function GET(request: NextRequest) {
   const config = lineConfig();
   const binding = config && readBinding(request.cookies.get(bindingCookie)?.value ?? "", config.secret);
-  if (!config || !binding || binding.state !== request.nextUrl.searchParams.get("state")) {
+  const params = request.nextUrl.searchParams;
+  const retry = params.get("retry") === "1";
+  if (!config || !binding || (!retry && binding.state !== params.get("state"))) {
     return NextResponse.redirect(new URL("/?lineReminder=expired", config?.callback ?? request.url));
   }
   const url = new URL("https://access.line.me/oauth2/v2.1/authorize");

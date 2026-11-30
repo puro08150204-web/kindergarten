@@ -270,6 +270,7 @@ export default function HomePage() {
   const [message, setMessage] = useState<Message>(null);
   const [borrowSuccess, setBorrowSuccess] = useState<BorrowSuccess>(null);
   const [lineNotice, setLineNotice] = useState<Message>(null);
+  const [canRetryLine, setCanRetryLine] = useState(false);
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -283,6 +284,7 @@ export default function HomePage() {
       failed: "LINE 提醒設定未完成，借閱仍然有效。"
     };
     setLineNotice({ tone: result === "enabled" ? "good" : "bad", text: messages[result] ?? messages.failed });
+    setCanRetryLine(result === "friend");
     url.searchParams.delete("lineReminder");
     window.history.replaceState(window.history.state, "", url);
   }, []);
@@ -589,6 +591,11 @@ export default function HomePage() {
 
       {message && <Notice tone={message.tone}>{message.text}</Notice>}
       {lineNotice && <Notice tone={lineNotice.tone}>{lineNotice.text}</Notice>}
+      {canRetryLine && (
+        <a className="mt-2 inline-block text-sm font-semibold text-leaf underline" href="/api/line/start?retry=1">
+          重新確認 LINE 好友狀態
+        </a>
+      )}
       {borrowSuccess && (
         <div className="mt-3 grid gap-2 rounded-md bg-white p-4 shadow-soft">
           <h2 className="text-lg font-bold text-leaf">借閱成功</h2>

@@ -29,8 +29,14 @@ export async function GET(request: NextRequest) {
       fetch("https://api.line.me/v2/profile", { headers }),
       fetch("https://api.line.me/friendship/v1/status", { headers })
     ]);
-    if (!profile.ok || !friendship.ok) return finish("failed", true);
-    if (!(await friendship.json()).friendFlag) return finish("friend", true);
+    const friendshipBody = friendship.ok ? await friendship.json().catch(() => undefined) : undefined;
+    const friendFlag = friendshipBody?.friendFlag;
+    console.info("[line-binding] friendship check", {
+      status: friendship.status,
+      friendFlag: typeof friendFlag === "boolean" ? friendFlag : "missing"
+    });
+    if (!profile.ok || !friendship.ok || typeof friendFlag !== "boolean") return finish("failed", true);
+    if (!friendFlag) return finish("friend");
     const { userId } = await profile.json();
     if (typeof userId !== "string" || !/^U[a-f0-9]{32}$/i.test(userId)) return finish("failed", true);
     const { data, error } = await getAdminSupabase().from("loan_line_reminders")
