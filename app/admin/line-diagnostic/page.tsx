@@ -7,6 +7,7 @@ const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16)
 export default function LineDiagnostic() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState(false);
   const input = useRef<HTMLInputElement>(null);
 
   async function openLine(payload: { salt: string; digest: string } | { mode: "reauthorize" }) {
@@ -26,6 +27,24 @@ export default function LineDiagnostic() {
       await openLine({ mode: "reauthorize" });
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "無法啟動 LINE 授權。");
+      setBusy(false);
+    }
+  }
+
+  async function sendTest() {
+    setBusy(true);
+    setError("");
+    try {
+      const response = await fetch("/api/admin/line-diagnostic", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "send-test" })
+      });
+      const result = await response.json();
+      if (!response.ok || result.sent !== true) throw new Error(result.error ?? "未能確認發送結果。");
+      setSent(true);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "未能確認發送結果。");
+    } finally {
       setBusy(false);
     }
   }
@@ -57,6 +76,10 @@ export default function LineDiagnostic() {
       <button className="my-3 rounded bg-leaf p-2 text-white" disabled={busy} onClick={reauthorize}>
         用原本的測試借閱重新授權
       </button>
+      <button className="my-3 block rounded border p-2" disabled={busy || sent} onClick={sendTest}>
+        發送一則 LINE 逾期測試提醒
+      </button>
+      {sent && <p role="status">LINE 已接受這則測試提醒。</p>}
       {error && <p role="alert">{error}</p>}
       <p className="my-3">貼上 LINE Developers 的 Your user ID。原始值只在此分頁處理。</p>
       <form className="grid gap-3" onSubmit={start} autoComplete="off">

@@ -4,9 +4,7 @@ import { getAdminSupabase } from "@/lib/supabase";
 const endpoint = "https://api.line.me/v2/bot/message";
 const taiwanDate = new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", dateStyle: "short" });
 
-export async function sendLineReminders(token: string) {
-  const supabase = getAdminSupabase();
-  const headers = { Authorization: "Bearer " + token };
+export async function remainingFreeLineMessages(headers: { Authorization: string }) {
   const [quotaResponse, usageResponse] = await Promise.all([
     fetch(endpoint + "/quota", { headers, cache: "no-store", signal: AbortSignal.timeout(5000) }),
     fetch(endpoint + "/quota/consumption", { headers, cache: "no-store", signal: AbortSignal.timeout(5000) })
@@ -16,9 +14,24 @@ export async function sendLineReminders(token: string) {
   const { totalUsage } = await usageResponse.json();
   // Send only when LINE reports the free plan's monthly cap.
   if (type !== "limited" || value !== 200 || !Number.isInteger(totalUsage) || totalUsage < 0) {
-    return { sent: 0, failed: 0, skipped: "quota" };
+    return 0;
   }
-  const remaining = Math.max(0, 200 - totalUsage);
+  return Math.max(0, 200 - totalUsage);
+}
+
+export function pushLineReminder(headers: { Authorization: string }, user: string, message: string, claim: string) {
+  return fetch(endpoint + "/push", {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json", "X-Line-Retry-Key": claim },
+    body: JSON.stringify({ to: user, messages: [{ type: "text", text: message }] }),
+    signal: AbortSignal.timeout(5000)
+  }).catch(() => null);
+}
+
+export async function sendLineReminders(token: string) {
+  const supabase = getAdminSupabase();
+  const headers = { Authorization: "Bearer " + token };
+  const remaining = await remainingFreeLineMessages(headers);
   if (!remaining) return { sent: 0, failed: 0, skipped: "quota" };
 
   const { data, error } = await supabase.from("loan_line_reminders")
@@ -43,12 +56,7 @@ export async function sendLineReminders(token: string) {
       `・${book.title}（應還 ${taiwanDate.format(new Date(book.due_at))}）`);
     const fullText = "借書逾期提醒\n以下書籍還未歸還，請找時間帶回園所。\n\n" + lines.join("\n");
     const message = fullText.length > 4900 ? fullText.slice(0, 4800) + "\n…請至借書系統查看其餘書籍。" : fullText;
-    const response = await fetch(endpoint + "/push", {
-      method: "POST",
-      headers: { ...headers, "Content-Type": "application/json", "X-Line-Retry-Key": claim },
-      body: JSON.stringify({ to: user, messages: [{ type: "text", text: message }] }),
-      signal: AbortSignal.timeout(5000)
-    }).catch(() => null);
+    const response = await pushLineReminder(headers, user, message, claim);
     if (response?.ok) {
       sent++;
     } else {
