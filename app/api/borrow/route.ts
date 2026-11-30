@@ -3,6 +3,7 @@ import { dueDateFromNow } from "@/lib/dates";
 import { badRequest, serverError } from "@/lib/errors";
 import { getAdminSupabase } from "@/lib/supabase";
 import { encodeBorrowerGroup, isBorrowerType } from "@/lib/borrowers";
+import { bindingCookie, bindingTicket, lineConfig } from "@/lib/line";
 
 export async function POST(request: NextRequest) {
   try {
@@ -83,7 +84,17 @@ export async function POST(request: NextRequest) {
       .in("id", bookIds);
 
     if (updateError) throw updateError;
-    return NextResponse.json({ loans });
+    const config = lineConfig();
+    const binding = config && bindingTicket(loans.map((loan) => loan.id), config.secret);
+    const response = NextResponse.json({
+      loans,
+      lineBindingUrl: binding ? "/api/line/start?state=" + binding.state : null
+    });
+    if (binding) response.cookies.set(bindingCookie, binding.ticket, {
+      httpOnly: true, secure: process.env.NODE_ENV === "production", sameSite: "lax",
+      path: "/api/line", maxAge: 600
+    });
+    return response;
   } catch (error) {
     return serverError(error);
   }

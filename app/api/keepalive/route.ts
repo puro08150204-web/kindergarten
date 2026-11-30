@@ -1,8 +1,11 @@
 import { NextResponse } from "next/server";
 import { getAdminSupabase } from "@/lib/supabase";
 import { serverError } from "@/lib/errors";
+import { lineConfig } from "@/lib/line";
+import { sendLineReminders } from "@/lib/line-reminders";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 export async function GET(request: Request) {
   try {
@@ -29,8 +32,11 @@ export async function GET(request: Request) {
       throw new Error(errors.join("; "));
     }
 
+    const config = lineConfig();
+    const reminders = config ? await sendLineReminders(config.botToken) : undefined;
     return NextResponse.json({
       ok: true,
+      reminders,
       queries: checks.length,
       checkedAt: new Date().toISOString()
     });

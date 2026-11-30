@@ -16,6 +16,7 @@ type BorrowSuccess = {
   dueAt: string;
   lineId: string;
   titles: string[];
+  lineBindingUrl: string | null;
 } | null;
 
 type BarcodeDetectorConstructor = new (options?: { formats?: string[] }) => {
@@ -268,6 +269,23 @@ export default function HomePage() {
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<Message>(null);
   const [borrowSuccess, setBorrowSuccess] = useState<BorrowSuccess>(null);
+  const [lineNotice, setLineNotice] = useState<Message>(null);
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const result = url.searchParams.get("lineReminder");
+    if (!result) return;
+    const messages: Record<string, string> = {
+      enabled: "這次借閱的 LINE 逾期提醒已開啟。",
+      friend: "尚未開啟提醒。請在 LINE 授權時加入園方官方帳號。",
+      cancelled: "已取消 LINE 授權，借閱仍然有效。",
+      expired: "LINE 綁定連結已逾時，借閱仍然有效。",
+      failed: "LINE 提醒設定未完成，借閱仍然有效。"
+    };
+    setLineNotice({ tone: result === "enabled" ? "good" : "bad", text: messages[result] ?? messages.failed });
+    url.searchParams.delete("lineReminder");
+    window.history.replaceState(window.history.state, "", url);
+  }, []);
 
   const selectedBooks = useMemo(
     () => books.filter((book) => selectedBookIds.includes(book.id)),
@@ -427,6 +445,7 @@ export default function HomePage() {
       setBorrowSuccess({
         dueAt: data.loans?.[0]?.due_at ?? new Date().toISOString(),
         lineId: borrower.borrower_line_id,
+        lineBindingUrl: data.lineBindingUrl ?? null,
         titles: selectedBooks.map((book) => book.title)
       });
       setSelectedBookIds([]);
@@ -569,6 +588,7 @@ export default function HomePage() {
       </div>
 
       {message && <Notice tone={message.tone}>{message.text}</Notice>}
+      {lineNotice && <Notice tone={lineNotice.tone}>{lineNotice.text}</Notice>}
       {borrowSuccess && (
         <div className="mt-3 grid gap-2 rounded-md bg-white p-4 shadow-soft">
           <h2 className="text-lg font-bold text-leaf">借閱成功</h2>
@@ -577,6 +597,11 @@ export default function HomePage() {
           <div className="rounded-md bg-sky/[0.45] p-3 text-sm text-ink">
             {borrowSuccess.titles.join("、")}
           </div>
+          {borrowSuccess.lineBindingUrl && (
+            <a className="w-fit rounded-md bg-leaf px-4 py-2 text-sm font-semibold text-white" href={borrowSuccess.lineBindingUrl}>
+              開啟 LINE 逾期提醒（選填）
+            </a>
+          )}
         </div>
       )}
 

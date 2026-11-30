@@ -54,3 +54,11 @@ ADMIN_PASSWORD=2026
 - 後台：`/admin`
 
 目前後台沒有登入保護，適合先用於內部測試。正式上線時建議至少加上後台密碼或限制 Railway 網域存取。
+## LINE 逾期提醒
+
+1. 在借書系統的 Supabase 專案執行 `supabase/add-line-reminders.sql`。
+2. 在園方的 LINE 官方帳號使用月費 0 元的輕用量方案，啟用 Messaging API，並在同一個 LINE Developers Provider 建立 LINE Login 頻道。將官方帳號連結到 LINE Login 頻道的加好友選項，正式使用前發布 LINE Login 頻道。
+3. 在 LINE Login 頻道登記正式站的 `/api/line/callback` 完整 HTTPS 網址。在 Vercel Production 設定 `LINE_CALLBACK_URL` 為相同網址、`LINE_LOGIN_CHANNEL_ID`、`LINE_LOGIN_CHANNEL_SECRET`、`LINE_MESSAGING_ACCESS_TOKEN`，並確認已設定 `CRON_SECRET`。
+4. 部署後用手機測試借閱及選填綁定。提醒只適用於完成綁定的借閱，沿用每天台灣時間上午 9 點的 Vercel 排程。每次檢查會把同一 LINE 使用者尚未通知的逾期書籍合成一則。
+
+程式只在 LINE 回報每月額度為 200 則時發送，額度用完即停止。若發送結果因連線中斷無法確認，該批次不會自動重發，以免重複提醒。
