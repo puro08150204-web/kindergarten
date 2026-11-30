@@ -10,7 +10,7 @@ export function GET(request: NextRequest) {
   const url = new URL("https://access.line.me/oauth2/v2.1/authorize");
   url.search = new URLSearchParams({
     response_type: "code", client_id: config.id, redirect_uri: config.callback,
-    state: binding.state, scope: "profile", bot_prompt: "normal"
+    state: binding.state, scope: "profile", bot_prompt: "aggressive"
   }).toString();
   return NextResponse.redirect(url);
 }

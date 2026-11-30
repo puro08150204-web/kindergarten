@@ -599,7 +599,7 @@ export default function HomePage() {
           </div>
           {borrowSuccess.lineBindingUrl && (
             <a className="w-fit rounded-md bg-leaf px-4 py-2 text-sm font-semibold text-white" href={borrowSuccess.lineBindingUrl}>
-              開啟 LINE 逾期提醒（選填）
+              加好友並開啟 LINE 提醒（選填）
             </a>
           )}
         </div>
