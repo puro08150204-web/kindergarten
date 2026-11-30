@@ -4,13 +4,13 @@ import { getAdminSupabase } from "@/lib/supabase";
 const endpoint = "https://api.line.me/v2/bot/message";
 const taiwanDate = new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", dateStyle: "short" });
 
-function formatLineOverdueReminder(books: { title: string; due_at: string }[]) {
+export function formatLineOverdueReminder(books: { title: string; due_at: string }[]) {
   const lines = books.map((book) => `・${book.title}（應還 ${taiwanDate.format(new Date(book.due_at))}）`);
   const fullText = "借書逾期提醒\n以下書籍還未歸還，請找時間帶回園所。\n\n" + lines.join("\n");
   return fullText.length > 4900 ? fullText.slice(0, 4800) + "\n…請至借書系統查看其餘書籍。" : fullText;
 }
 
-async function remainingFreeLineMessages(headers: { Authorization: string }) {
+export async function remainingFreeLineMessages(headers: { Authorization: string }) {
   const [quotaResponse, usageResponse] = await Promise.all([
     fetch(endpoint + "/quota", { headers, cache: "no-store", signal: AbortSignal.timeout(5000) }),
     fetch(endpoint + "/quota/consumption", { headers, cache: "no-store", signal: AbortSignal.timeout(5000) })
@@ -25,7 +25,7 @@ async function remainingFreeLineMessages(headers: { Authorization: string }) {
   return Math.max(0, 200 - totalUsage);
 }
 
-function pushLineReminder(headers: { Authorization: string }, user: string, message: string, claim: string) {
+export function pushLineReminder(headers: { Authorization: string }, user: string, message: string, claim: string) {
   return fetch(endpoint + "/push", {
     method: "POST",
     headers: { ...headers, "Content-Type": "application/json", "X-Line-Retry-Key": claim },
