@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { createRenewalTicket } from "@/lib/line-renewal-ticket";
+import { createRenewalTicket, type RenewalKind } from "@/lib/line-renewal-ticket";
 import { getAdminSupabase } from "@/lib/supabase";
 
 const endpoint = "https://api.line.me/v2/bot/message";
@@ -9,7 +9,6 @@ const taipeiOffsetMs = 8 * 60 * 60 * 1000;
 const haltStatuses = [401, 403, 429];
 
 type ReminderBook = { title: string; due_at: string };
-type ReminderKind = "overdue" | "due-soon";
 type ReminderConfig = { botToken: string; callback: string; secret: string };
 
 function formatReminderBooks(intro: string, books: ReminderBook[]) {
@@ -41,17 +40,26 @@ export async function remainingFreeLineMessages(headers: { Authorization: string
   return Math.max(0, 200 - totalUsage);
 }
 
-export function pushLineReminder(headers: { Authorization: string }, user: string, message: string, claim: string, renewalUrl?: string) {
+export function pushLineReminder(
+  headers: { Authorization: string },
+  user: string,
+  message: string,
+  claim: string,
+  renewalUrl?: string,
+  kind: RenewalKind = "overdue"
+) {
+  const heading = kind === "due-soon" ? "借書即將到期提醒" : "借書逾期提醒";
   const lineMessage = renewalUrl ? {
     type: "flex",
-    altText: "借書逾期提醒｜請儘速歸還，如未閱讀完畢，請按續借。",
+    altText: kind === "due-soon" ? "借書即將到期提醒｜3 天後到期，可按續借。" :
+      "借書逾期提醒｜請儘速歸還，如未閱讀完畢，請按續借。",
     contents: {
       type: "bubble",
       body: {
         type: "box", layout: "vertical", spacing: "md",
         contents: [
-          { type: "text", text: "借書逾期提醒", weight: "bold", size: "lg", wrap: true },
-          { type: "text", text: message.slice("借書逾期提醒\n".length), wrap: true, size: "sm" }
+          { type: "text", text: heading, weight: "bold", size: "lg", wrap: true },
+          { type: "text", text: message.slice(heading.length + 1), wrap: true, size: "sm" }
         ]
       },
       footer: {
@@ -75,7 +83,7 @@ async function sendReminderBatch(
   supabase: ReturnType<typeof getAdminSupabase>,
   config: ReminderConfig,
   users: string[],
-  kind: ReminderKind,
+  kind: RenewalKind,
   limit: number,
   deadline: number
 ) {
@@ -94,14 +102,10 @@ async function sendReminderBatch(
     if (claimError) throw claimError;
     if (!books?.length) continue;
 
-    let renewalUrl: string | undefined;
-    if (overdue) {
-      const renewalPage = new URL("/line/renew", config.callback);
-      renewalPage.hash = new URLSearchParams({ ticket: createRenewalTicket(claim, config.secret) }).toString();
-      renewalUrl = renewalPage.href;
-    }
+    const renewalPage = new URL("/line/renew", config.callback);
+    renewalPage.hash = new URLSearchParams({ ticket: createRenewalTicket(claim, config.secret, kind) }).toString();
     const message = overdue ? formatLineOverdueReminder(books) : formatLineDueSoonReminder(books);
-    const response = await pushLineReminder(headers, user, message, claim, renewalUrl);
+    const response = await pushLineReminder(headers, user, message, claim, renewalPage.href, kind);
     if (response?.ok) {
       sent++;
     } else {
