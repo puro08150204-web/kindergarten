@@ -1,6 +1,36 @@
 import { NextRequest, NextResponse } from "next/server";
+import { get as httpsGet } from "node:https";
 import { bindingCookie, lineConfig, readBinding } from "@/lib/line";
 import { getAdminSupabase } from "@/lib/supabase";
+
+function checkBotProfile(userId: string, authorization: string) {
+  // Avoid Next.js fetch tracing for the endpoint whose path contains a user ID.
+  return new Promise<{ status: number; sameUser: boolean }>((resolve, reject) => {
+    const request = httpsGet("https://api.line.me/v2/bot/profile/" + encodeURIComponent(userId), {
+      headers: { Authorization: authorization },
+      signal: AbortSignal.timeout(5000)
+    }, (response) => {
+      const status = response.statusCode ?? 0;
+      if (status !== 200) {
+        response.resume();
+        resolve({ status, sameUser: false });
+        return;
+      }
+      let body = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk) => { body += chunk; });
+      response.on("error", reject);
+      response.on("end", () => {
+        try {
+          resolve({ status, sameUser: JSON.parse(body).userId === userId });
+        } catch {
+          resolve({ status, sameUser: false });
+        }
+      });
+    });
+    request.on("error", reject);
+  });
+}
 
 export async function GET(request: NextRequest) {
   const config = lineConfig();
@@ -36,9 +66,19 @@ export async function GET(request: NextRequest) {
       friendFlag: typeof friendFlag === "boolean" ? friendFlag : "missing"
     });
     if (!profile.ok || !friendship.ok || typeof friendFlag !== "boolean") return finish("failed", true);
-    if (!friendFlag) return finish("friend");
     const { userId } = await profile.json();
     if (typeof userId !== "string" || !/^U[a-f0-9]{32}$/i.test(userId)) return finish("failed", true);
+    if (!friendFlag) {
+      const botHeaders = { Authorization: "Bearer " + config.botToken };
+      const bot = await fetch("https://api.line.me/v2/bot/info", { headers: botHeaders, cache: "no-store" });
+      const matchesOfficialAccount = bot.ok && (await bot.json()).basicId === "@151wgocn";
+      console.info("[line-binding] notification account check", { status: bot.status, matchesOfficialAccount });
+      if (!matchesOfficialAccount) return finish("failed", true);
+
+      const botProfile = await checkBotProfile(userId, botHeaders.Authorization);
+      console.info("[line-binding] notification profile check", botProfile);
+      if (!botProfile.sameUser) return finish(botProfile.status === 404 ? "friend" : "failed");
+    }
     const { data, error } = await getAdminSupabase().from("loan_line_reminders")
       .upsert(binding.ids.map((loan_id) => ({ loan_id, line_user_id: userId })),
         { onConflict: "loan_id", ignoreDuplicates: true }).select("loan_id");
