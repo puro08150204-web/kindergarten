@@ -264,17 +264,16 @@ export default function HomePage() {
   const [returnBorrowerName, setReturnBorrowerName] = useState("");
   const [returnLoans, setReturnLoans] = useState<LoanWithComputedStatus[]>([]);
   const [selectedLoanIds, setSelectedLoanIds] = useState<string[]>([]);
-  const [reserveBookId, setReserveBookId] = useState<string | null>(null);
-  const [reserveEmail, setReserveEmail] = useState("");
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<Message>(null);
   const [borrowSuccess, setBorrowSuccess] = useState<BorrowSuccess>(null);
   const [lineNotice, setLineNotice] = useState<Message>(null);
-  const [canRetryLine, setCanRetryLine] = useState(false);
+  const [lineRetryUrl, setLineRetryUrl] = useState<string | null>(null);
 
   useEffect(() => {
     const url = new URL(window.location.href);
-    const result = url.searchParams.get("lineReminder");
+    const reservation = url.searchParams.get("lineReservation");
+    const result = reservation ?? url.searchParams.get("lineReminder");
     if (!result) return;
     const messages: Record<string, string> = {
       enabled: "這次借閱的 LINE 逾期提醒已開啟。",
@@ -283,9 +282,23 @@ export default function HomePage() {
       expired: "LINE 綁定連結已逾時，借閱仍然有效。",
       failed: "LINE 提醒設定未完成，借閱仍然有效。"
     };
-    setLineNotice({ tone: result === "enabled" ? "good" : "bad", text: messages[result] ?? messages.failed });
-    setCanRetryLine(result === "friend");
+    const reservationMessages: Record<string, string> = {
+      enabled: "預約成功，書籍歸還後會用 LINE 通知。",
+      friend: "尚未完成預約。請在 LINE 授權時加入「海聲借書」。",
+      cancelled: "已取消 LINE 授權，這次沒有預約。",
+      expired: "預約授權已逾時，請重新點選要預約的書。",
+      failed: "LINE 預約未完成，請稍後再試。",
+      duplicate: "這個 LINE 帳號已預約這本書。",
+      available: "這本書目前可直接借閱，不需要預約。"
+    };
+    const notices = reservation ? reservationMessages : messages;
+    setLineNotice({ tone: result === "enabled" ? "good" : "bad", text: notices[result] ?? notices.failed });
+    setLineRetryUrl(result === "friend"
+      ? (reservation ? "/api/line/start?retry=1&flow=reservation" : "/api/line/start?retry=1")
+      : null);
+    if (reservation) setTab("publicLoans");
     url.searchParams.delete("lineReminder");
+    url.searchParams.delete("lineReservation");
     window.history.replaceState(window.history.state, "", url);
   }, []);
 
@@ -498,7 +511,7 @@ export default function HomePage() {
       await loadPublicLoans();
       const notificationErrors = data.notification_errors ?? [];
       if (notificationErrors.length > 0) {
-        setMessage({ tone: "bad", text: `還書已完成，但預約通知尚未寄出：${notificationErrors.join("；")}` });
+        setMessage({ tone: "bad", text: `還書已完成，但 LINE 預約通知尚未送出：${notificationErrors.join("；")}` });
       } else {
         setMessage({ tone: "good", text: data.notified > 0 ? `還書完成，已通知 ${data.notified} 位預約者。` : "還書完成，書籍已回到在架上。" });
       }
@@ -530,13 +543,14 @@ export default function HomePage() {
       const response = await fetch("/api/reservations", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ book_id: bookId, email: reserveEmail })
+        body: JSON.stringify({ book_id: bookId })
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
-      setReserveBookId(null);
-      setReserveEmail("");
-      setMessage({ tone: "good", text: "預約成功，書籍歸還後會寄信通知。" });
+      if (typeof data.url !== "string" || !data.url.startsWith("/api/line/start?")) {
+        throw new Error("無法開啟 LINE 預約授權。");
+      }
+      window.location.assign(data.url);
     } catch (error) {
       setMessage({ tone: "bad", text: error instanceof Error ? error.message : "預約失敗。" });
     } finally {
@@ -591,8 +605,8 @@ export default function HomePage() {
 
       {message && <Notice tone={message.tone}>{message.text}</Notice>}
       {lineNotice && <Notice tone={lineNotice.tone}>{lineNotice.text}</Notice>}
-      {canRetryLine && (
-        <a className="mt-2 inline-block text-sm font-semibold text-leaf underline" href="/api/line/start?retry=1">
+      {lineRetryUrl && (
+        <a className="mt-2 inline-block text-sm font-semibold text-leaf underline" href={lineRetryUrl}>
           重新確認 LINE 好友狀態
         </a>
       )}
@@ -958,31 +972,10 @@ export default function HomePage() {
                 <p className="text-sm text-ink/60">
                   借閱 {formatTaiwanDate(loan.borrowed_at)} · 到期 {formatTaiwanDate(loan.due_at)}
                 </p>
-                {reserveBookId === loan.book_id ? (
-                  <div className="grid gap-2 rounded-md bg-sky/20 p-3">
-                    <Field label="預約通知 Email">
-                      <input
-                        className={inputClass}
-                        type="email"
-                        value={reserveEmail}
-                        placeholder="name@example.com"
-                        onChange={(event) => setReserveEmail(event.target.value)}
-                      />
-                    </Field>
-                    <div className="grid grid-cols-2 gap-2">
-                      <Button disabled={loading || !reserveEmail.trim()} onClick={() => submitReservation(loan.book_id)}>
-                        <Bell size={16} />
-                        確認預約
-                      </Button>
-                      <Button variant="secondary" onClick={() => { setReserveBookId(null); setReserveEmail(""); }}>取消</Button>
-                    </div>
-                  </div>
-                ) : (
-                  <Button variant="secondary" onClick={() => { setReserveBookId(loan.book_id); setReserveEmail(""); }}>
-                    <Bell size={16} />
-                    預約此書
-                  </Button>
-                )}
+                <Button variant="secondary" disabled={loading} onClick={() => submitReservation(loan.book_id)}>
+                  <Bell size={16} />
+                  預約此書（LINE 通知）
+                </Button>
               </article>
             ))}
             {publicLoans.length === 0 && (

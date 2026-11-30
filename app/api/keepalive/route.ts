@@ -3,6 +3,7 @@ import { getAdminSupabase } from "@/lib/supabase";
 import { serverError } from "@/lib/errors";
 import { lineConfig } from "@/lib/line";
 import { sendLineReminders } from "@/lib/line-reminders";
+import { notifyAvailableReservations } from "@/lib/reservation-notifications";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -33,10 +34,12 @@ export async function GET(request: Request) {
     }
 
     const config = lineConfig();
+    const reservations = config ? await notifyAvailableReservations(supabase, config.botToken) : undefined;
     const reminders = config ? await sendLineReminders(config) : undefined;
     return NextResponse.json({
       ok: true,
       reminders,
+      reservations,
       queries: checks.length,
       checkedAt: new Date().toISOString()
     });

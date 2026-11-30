@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 export const bindingCookie = "library_line_binding";
+type BindingPurpose = "loan" | "reservation";
 
 export function lineConfig() {
   const { LINE_LOGIN_CHANNEL_ID: id, LINE_LOGIN_CHANNEL_SECRET: secret,
@@ -8,9 +9,10 @@ export function lineConfig() {
   return id && secret && callback && botToken && cron ? { id, secret, callback, botToken } : null;
 }
 
-export function bindingTicket(ids: string[], secret: string) {
-  const state = randomBytes(32).toString("hex");
-  const body = Buffer.from(JSON.stringify({ ids, state, expires: Date.now() + 600_000 })).toString("base64url");
+export function bindingTicket(ids: string[], secret: string, purpose: BindingPurpose = "loan") {
+  const nonce = randomBytes(32).toString("hex");
+  const state = purpose === "reservation" ? "reservation-" + nonce : nonce;
+  const body = Buffer.from(JSON.stringify({ ids, state, expires: Date.now() + 600_000, purpose })).toString("base64url");
   return { state, ticket: body + "." + createHmac("sha256", secret).update(body).digest("hex") };
 }
 
@@ -21,7 +23,17 @@ export function readBinding(ticket: string, secret: string) {
   if (!timingSafeEqual(expected, Buffer.from(signature, "hex"))) return null;
   const data = JSON.parse(Buffer.from(body, "base64url").toString()) as {
     ids: string[]; state: string; expires: number;
+    purpose?: BindingPurpose;
     comparison?: unknown;
   };
-  return data.comparison === undefined && data.expires > Date.now() ? data : null;
+  if (data.comparison !== undefined || data.expires <= Date.now()) return null;
+  const purpose = data.purpose ?? "loan";
+  if (purpose !== "loan" && purpose !== "reservation") return null;
+  return { ...data, purpose };
+}
+
+export function lineResultKey(state: string | null, purpose?: BindingPurpose) {
+  return (state ? state.startsWith("reservation-") : purpose === "reservation")
+    ? "lineReservation"
+    : "lineReminder";
 }

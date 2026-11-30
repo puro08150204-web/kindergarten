@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { isOverdue } from "@/lib/dates";
 import { badRequest, serverError } from "@/lib/errors";
 import { getAdminSupabase } from "@/lib/supabase";
-import { sendAvailabilityEmail } from "@/lib/email";
+import { lineConfig } from "@/lib/line";
+import { notifyAvailableReservations } from "@/lib/reservation-notifications";
 
 export async function GET(request: NextRequest) {
   try {
@@ -48,22 +49,15 @@ export async function POST(request: NextRequest) {
     if (loanIds.length === 0) return badRequest("請選擇要歸還的書。");
 
     const supabase = getAdminSupabase();
-    const { data: loans, error: findError } = await supabase
-      .from("loans")
-      .select("id,book_id,books(title)")
-      .in("id", loanIds)
-      .is("returned_at", null);
-
-    if (findError) throw findError;
-    const bookIds = (loans ?? []).map((loan) => loan.book_id);
-
-    const { error: loanError } = await supabase
+    const { data: loans, error: loanError } = await supabase
       .from("loans")
       .update({ returned_at: new Date().toISOString() })
       .in("id", loanIds)
-      .is("returned_at", null);
+      .is("returned_at", null)
+      .select("book_id");
 
     if (loanError) throw loanError;
+    const bookIds = [...new Set((loans ?? []).map((loan) => loan.book_id))];
 
     if (bookIds.length > 0) {
       const { error: bookError } = await supabase
@@ -73,50 +67,8 @@ export async function POST(request: NextRequest) {
       if (bookError) throw bookError;
     }
 
-    let notified = 0;
-    const notificationErrors: string[] = [];
-
-    for (const loan of loans ?? []) {
-      const { data: reservation, error: reservationError } = await supabase
-        .from("book_reservations")
-        .select("id,email")
-        .eq("book_id", loan.book_id)
-        .eq("status", "waiting")
-        .order("created_at", { ascending: true })
-        .limit(1)
-        .maybeSingle();
-
-      if (reservationError) {
-        notificationErrors.push(reservationError.message);
-        continue;
-      }
-      if (!reservation) continue;
-
-      const bookRelation = loan.books as { title?: string } | Array<{ title?: string }> | null;
-      const bookTitle = Array.isArray(bookRelation) ? bookRelation[0]?.title : bookRelation?.title;
-      const result = await sendAvailabilityEmail({
-        to: reservation.email,
-        bookTitle: bookTitle ?? "預約書籍"
-      });
-
-      if (!result.sent) {
-        notificationErrors.push(result.error ?? "寄信失敗。");
-        continue;
-      }
-
-      const { error: updateReservationError } = await supabase
-        .from("book_reservations")
-        .update({ status: "notified", notified_at: new Date().toISOString() })
-        .eq("id", reservation.id);
-
-      if (updateReservationError) {
-        notificationErrors.push(updateReservationError.message);
-      } else {
-        notified += 1;
-      }
-    }
-
-    return NextResponse.json({ ok: true, notified, notification_errors: notificationErrors });
+    const result = await notifyAvailableReservations(supabase, lineConfig()?.botToken, bookIds);
+    return NextResponse.json({ ok: true, notified: result.notified, notification_errors: result.errors });
   } catch (error) {
     return serverError(error);
   }

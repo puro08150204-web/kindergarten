@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { get as httpsGet } from "node:https";
-import { bindingCookie, lineConfig, readBinding } from "@/lib/line";
+import { bindingCookie, lineConfig, lineResultKey, readBinding } from "@/lib/line";
 import { getAdminSupabase } from "@/lib/supabase";
 
 function checkBotProfile(userId: string, authorization: string) {
@@ -35,14 +35,16 @@ function checkBotProfile(userId: string, authorization: string) {
 export async function GET(request: NextRequest) {
   const config = lineConfig();
   const params = request.nextUrl.searchParams;
+  const binding = config && readBinding(request.cookies.get(bindingCookie)?.value ?? "", config.secret);
+  const state = params.get("state");
+  const resultKey = lineResultKey(state, binding?.purpose);
   const finish = (status: string, clear = false) => {
-    const target = new URL("/?lineReminder=" + status, config?.callback ?? request.url);
+    const target = new URL("/?" + resultKey + "=" + status, config?.callback ?? request.url);
     const response = NextResponse.redirect(target);
     if (clear) response.cookies.set(bindingCookie, "", { path: "/api/line", maxAge: 0 });
     return response;
   };
-  const binding = config && readBinding(request.cookies.get(bindingCookie)?.value ?? "", config.secret);
-  if (!config || !binding || binding.state !== params.get("state")) return finish("expired");
+  if (!config || !binding || binding.state !== state) return finish("expired");
   const code = params.get("code");
   if (!code) return finish("cancelled", true);
   try {
@@ -74,7 +76,24 @@ export async function GET(request: NextRequest) {
       const botProfile = await checkBotProfile(userId, botHeaders.Authorization);
       if (!botProfile.sameUser) return finish(botProfile.status === 404 ? "friend" : "failed");
     }
-    const { data, error } = await getAdminSupabase().from("loan_line_reminders")
+    const supabase = getAdminSupabase();
+    if (binding.purpose === "reservation") {
+      if (binding.ids.length !== 1) return finish("failed", true);
+      const [bookId] = binding.ids;
+      const { data: book, error: bookError } = await supabase.from("books").select("status")
+        .eq("id", bookId).maybeSingle();
+      if (bookError || !book) return finish("failed", true);
+      if (book.status !== "已借出") return finish("available", true);
+      const { error } = await supabase.from("book_reservations")
+        .insert({ book_id: bookId, line_user_id: userId, status: "waiting" });
+      if (error?.code === "23505") return finish("duplicate", true);
+      if (error?.code === "P0001" && error.message === "line_reservation_book_available") {
+        return finish("available", true);
+      }
+      return finish(error ? "failed" : "enabled", true);
+    }
+
+    const { data, error } = await supabase.from("loan_line_reminders")
       .upsert(binding.ids.map((loan_id) => ({ loan_id, line_user_id: userId })),
         { onConflict: "loan_id", ignoreDuplicates: true }).select("loan_id");
     return finish(!error && data?.length === binding.ids.length ? "enabled" : "failed", true);

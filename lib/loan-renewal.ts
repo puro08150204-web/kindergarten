@@ -14,6 +14,7 @@ export async function renewalBlockReason(supabase: Supabase, loan: RenewableLoan
   const { count, error } = await supabase.from("book_reservations")
     .select("id", { count: "exact", head: true })
     .eq("book_id", loan.book_id)
+    .not("line_user_id", "is", null)
     .eq("status", "waiting");
   if (error) throw error;
   return (count ?? 0) > 0 ? "這本書已有人預約，無法續借。" : null;
