@@ -24,6 +24,7 @@ const bookStages = ["幼兒階段", "國小階段", "國高中階段"];
 const pageSize = 20;
 
 type BookForm = typeof emptyBook;
+type AdminLoan = LoanWithComputedStatus & { line_reminder_enabled: boolean | null };
 type Message = { tone: "good" | "bad"; text: string } | null;
 
 function qrCodeUrl(bookCode: string) {
@@ -38,7 +39,7 @@ function qrCodeUrl(bookCode: string) {
 
 export default function AdminPage() {
   const [books, setBooks] = useState<Book[]>([]);
-  const [loans, setLoans] = useState<LoanWithComputedStatus[]>([]);
+  const [loans, setLoans] = useState<AdminLoan[]>([]);
   const [query, setQuery] = useState("");
   const [bookStatusFilter, setBookStatusFilter] = useState("");
   const [bookStageFilter, setBookStageFilter] = useState("");
@@ -594,6 +595,10 @@ export default function AdminPage() {
                   <div className="grid gap-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge tone={loan.loan_status === "逾期" ? "bad" : loan.loan_status === "已歸還" ? "good" : "warn"}>{loan.loan_status}</Badge>
+                      <Badge tone={loan.line_reminder_enabled ? "good" : "neutral"}>
+                        {loan.line_reminder_enabled === null ? "LINE 提醒狀態暫時無法確認"
+                          : loan.line_reminder_enabled ? "LINE 提醒已開啟" : "LINE 提醒未開啟"}
+                      </Badge>
                       <span className="text-xs font-semibold text-leaf">{loan.books?.book_code}</span>
                     </div>
                     <h3 className="font-bold text-ink">{loan.books?.title}</h3>

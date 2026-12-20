@@ -4,35 +4,48 @@ import { isOverdue } from "@/lib/dates";
 import { isMissingSupabaseConfig, serverError } from "@/lib/errors";
 import { getAdminSupabase } from "@/lib/supabase";
 
+const loanFields = "*, books(*), borrowers(*)";
+const responseOptions = { headers: { "Cache-Control": "private, no-store" } };
+
 export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url);
     const mode = searchParams.get("mode") || "active";
     const supabase = getAdminSupabase();
 
-    let query = supabase
-      .from("loans")
-      .select("*, books(*), borrowers(*)")
-      .order("borrowed_at", { ascending: false });
+    function queryLoans<Fields extends string>(fields: Fields) {
+      const query = supabase.from("loans").select(fields).order("borrowed_at", { ascending: false });
+      return mode === "all" ? query : query.is("returned_at", null);
+    }
 
-    if (mode !== "all") query = query.is("returned_at", null);
+    const { data, error } = await queryLoans(`${loanFields}, line_binding:loan_line_reminders(loan_id)`);
+    const missingBindingRelation = error?.code === "PGRST200" && error.message.includes("loan_line_reminders");
+    if (error && !missingBindingRelation) throw error;
 
-    const { data, error } = await query;
-    if (error) throw error;
+    let loanRows = (data ?? []).map(({ line_binding, ...loan }) => ({
+      ...loan,
+      line_reminder_enabled: Array.isArray(line_binding) ? line_binding.length > 0 : Boolean(line_binding)
+    }));
+    if (missingBindingRelation) {
+      const { data: fallback, error: fallbackError } = await queryLoans(loanFields);
+      if (fallbackError) throw fallbackError;
+      loanRows = (fallback ?? []).map((loan) => ({ ...loan, line_reminder_enabled: null }));
+    }
 
-    const loans = (data ?? [])
+    const loans = loanRows
       .map((loan) => ({
         ...loan,
         loan_status: loan.returned_at ? "已歸還" : isOverdue(loan.due_at, loan.returned_at) ? "逾期" : "借閱中"
       }))
       .filter((loan) => (mode === "overdue" ? loan.loan_status === "逾期" : true));
 
-    return NextResponse.json({ loans });
+    return NextResponse.json({ loans }, responseOptions);
   } catch (error) {
     if (isMissingSupabaseConfig(error)) {
       const mode = new URL(request.url).searchParams.get("mode") || "active";
-      const loans = demoLoans.filter((loan) => (mode === "overdue" ? loan.loan_status === "逾期" : true));
-      return NextResponse.json({ loans, setupRequired: true });
+      const loans = demoLoans.filter((loan) => (mode === "overdue" ? loan.loan_status === "逾期" : true))
+        .map((loan) => ({ ...loan, line_reminder_enabled: null }));
+      return NextResponse.json({ loans, setupRequired: true }, responseOptions);
     }
     return serverError(error);
   }
