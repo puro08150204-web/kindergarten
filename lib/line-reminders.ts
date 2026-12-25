@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { createRenewalTicket, type RenewalKind } from "@/lib/line-renewal-ticket";
+import { createRenewalTicket } from "@/lib/line-renewal-ticket";
 import { getAdminSupabase } from "@/lib/supabase";
 
 const endpoint = "https://api.line.me/v2/bot/message";
@@ -26,10 +26,6 @@ function formatReminderBooks(intro: string, books: ReminderBook[]) {
   return fullText.length > 4900 ? fullText.slice(0, 4800).replace(/[\uD800-\uDBFF]$/, "") + "\n…請查看還書清單。" : fullText;
 }
 
-export function formatLineOverdueReminder(books: ReminderBook[]) {
-  return formatReminderBooks("借書逾期提醒\n請儘速歸還，如未閱讀完畢，請按續借。", books);
-}
-
 export function formatLineDueSoonReminder(books: ReminderBook[]) {
   return formatReminderBooks("借書即將到期提醒\n3 天後到期，共 " + books.length + " 本。", books);
 }
@@ -54,10 +50,9 @@ export function pushLineReminder(
   user: string,
   message: string,
   claim: string,
-  renewalUrl?: string,
-  kind: RenewalKind = "overdue"
+  renewalUrl?: string
 ) {
-  const heading = kind === "due-soon" ? "借書即將到期提醒" : "借書逾期提醒";
+  const heading = "借書即將到期提醒";
   const returnUrl = renewalUrl ? new URL(renewalUrl) : null;
   if (returnUrl) {
     const fragment = new URLSearchParams(returnUrl.hash.slice(1));
@@ -66,8 +61,7 @@ export function pushLineReminder(
   }
   const lineMessage = renewalUrl ? {
     type: "flex",
-    altText: kind === "due-soon" ? "借書即將到期提醒｜3 天後到期，可按續借。" :
-      "借書逾期提醒｜請儘速歸還，如未閱讀完畢，請按續借。",
+    altText: "借書即將到期提醒｜3 天後到期，可按續借。",
     contents: {
       type: "bubble",
       body: {
@@ -100,29 +94,25 @@ async function sendReminderBatch(
   supabase: ReturnType<typeof getAdminSupabase>,
   config: ReminderConfig,
   users: string[],
-  kind: RenewalKind,
   limit: number,
   deadline: number
 ) {
   const headers = { Authorization: "Bearer " + config.botToken };
-  const overdue = kind === "overdue";
-  const claimProcedure = overdue ? "claim_line_reminder" : "claim_line_due_soon_reminder";
   let sent = 0;
   let failed = 0;
-  let halted = false;
   for (const user of users) {
     if (sent + failed >= limit || Date.now() >= deadline) break;
     const claim = randomUUID();
-    const { data: books, error: claimError } = await supabase.rpc(claimProcedure, {
+    const { data: books, error: claimError } = await supabase.rpc("claim_line_due_soon_reminder", {
       target_user: user, claim_id: claim
     });
     if (claimError) throw claimError;
     if (!books?.length) continue;
 
     const renewalPage = new URL("/line/renew", config.callback);
-    renewalPage.hash = new URLSearchParams({ ticket: createRenewalTicket(claim, config.secret, kind) }).toString();
-    const message = overdue ? formatLineOverdueReminder(books) : formatLineDueSoonReminder(books);
-    const response = await pushLineReminder(headers, user, message, claim, renewalPage.href, kind);
+    renewalPage.hash = new URLSearchParams({ ticket: createRenewalTicket(claim, config.secret, "due-soon") }).toString();
+    const message = formatLineDueSoonReminder(books);
+    const response = await pushLineReminder(headers, user, message, claim, renewalPage.href);
     if (response?.ok) {
       sent++;
     } else {
@@ -130,17 +120,14 @@ async function sendReminderBatch(
       // Only release explicit rejections. An interrupted request may have been accepted.
       if (response && (response.status === 400 || haltStatuses.includes(response.status))) {
         const { error: releaseError } = await supabase.from("loan_line_reminders")
-          .update(overdue ? { reminder_claim: null } : { due_soon_for: null, due_soon_claim: null })
-          .eq(overdue ? "reminder_claim" : "due_soon_claim", claim);
+          .update({ due_soon_for: null, due_soon_claim: null })
+          .eq("due_soon_claim", claim);
         if (releaseError) throw releaseError;
       }
-      if (response && haltStatuses.includes(response.status)) {
-        halted = true;
-        break;
-      }
+      if (response && haltStatuses.includes(response.status)) break;
     }
   }
-  return { sent, failed, halted };
+  return { sent, failed };
 }
 
 async function dueSoonRecipients(supabase: ReturnType<typeof getAdminSupabase>, limit: number, deadline: number) {
@@ -171,23 +158,10 @@ export async function sendLineReminders(config: ReminderConfig) {
   const supabase = getAdminSupabase();
   const headers = { Authorization: "Bearer " + config.botToken };
   const remaining = await remainingFreeLineMessages(headers);
-  if (!remaining) return { sent: 0, failed: 0, dueSoon: { sent: 0, failed: 0 }, skipped: "quota" };
+  if (!remaining) return { dueSoon: { sent: 0, failed: 0 }, skipped: "quota" };
 
-  const { data, error } = await supabase.from("loan_line_reminders")
-    .select("line_user_id, loans!inner(due_at, returned_at)")
-    .is("reminder_claim", null).is("loans.returned_at", null)
-    .lt("loans.due_at", new Date().toISOString())
-    .order("loan_id").limit(1000);
-  if (error) throw error;
-  const users = [...new Set(data.map((row) => row.line_user_id))];
   const deadline = Date.now() + 35_000;
-  const { sent, failed, halted } = await sendReminderBatch(supabase, config, users, "overdue", remaining, deadline);
-  const dueSoonLimit = remaining - sent - failed;
-  if (halted || dueSoonLimit <= 0 || Date.now() >= deadline) {
-    return { sent, failed, dueSoon: { sent: 0, failed: 0 } };
-  }
-
-  const dueSoonUsers = await dueSoonRecipients(supabase, dueSoonLimit, deadline);
-  const dueSoon = await sendReminderBatch(supabase, config, dueSoonUsers, "due-soon", dueSoonLimit, deadline);
-  return { sent, failed, dueSoon: { sent: dueSoon.sent, failed: dueSoon.failed } };
+  const recipients = await dueSoonRecipients(supabase, remaining, deadline);
+  const dueSoon = await sendReminderBatch(supabase, config, recipients, remaining, deadline);
+  return { dueSoon };
 }

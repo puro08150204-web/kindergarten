@@ -77,7 +77,7 @@ export async function POST(request: NextRequest) {
     if (error || data.length !== 2) return NextResponse.json({ error: "無法確認兩筆測試借閱。" }, { status: 409 });
     const url = new URL("/line/renew", config.callback);
     url.hash = new URLSearchParams({ ticket: createRenewalTicket(claim, config.secret, "due-soon") }).toString();
-    const response = await pushLineReminder(auth, user, formatLineDueSoonReminder(loans), claim, url.href, "due-soon");
+    const response = await pushLineReminder(auth, user, formatLineDueSoonReminder(loans), claim, url.href);
     return response?.ok ? NextResponse.json({ sent: true, message: "LINE 已接受一則兩本書的新版提醒。" })
       : NextResponse.json({ error: "LINE 未確認發送，已停止重送。" }, { status: 502 });
   } catch {

@@ -54,15 +54,15 @@ ADMIN_PASSWORD=2026
 - 後台：`/admin`
 
 目前後台沒有登入保護，適合先用於內部測試。正式上線時建議至少加上後台密碼或限制 Railway 網域存取。
-## LINE 到期與逾期提醒
+## LINE 到期前提醒
 
 1. 在借書系統的 Supabase 專案依序執行 `supabase/add-line-reminders.sql`、`supabase/add-line-due-soon-reminders.sql` 和 `supabase/return-line-reminder-books.sql`。
 2. 在園方的 LINE 官方帳號使用月費 0 元的輕用量方案，啟用 Messaging API，並在同一個 LINE Developers Provider 建立 LINE Login 頻道。將官方帳號連結到 LINE Login 頻道的加好友選項，正式使用前發布 LINE Login 頻道。
 3. 在 LINE Login 頻道登記正式站的 `/api/line/callback` 完整 HTTPS 網址。在 Vercel Production 設定 `LINE_CALLBACK_URL` 為相同網址、`LINE_LOGIN_CHANNEL_ID`、`LINE_LOGIN_CHANNEL_SECRET`、`LINE_MESSAGING_ACCESS_TOKEN`，並確認已設定 `CRON_SECRET`。
-4. 部署後用手機測試借閱及選填綁定。提醒只適用於完成綁定的借閱，沿用每天台灣時間上午 9 點的 Vercel 排程。距應還日期 3 個日曆日且尚未歸還時會提醒一次，逾期後仍有另外一則提醒。同一 LINE 使用者的同類提醒會合併。
+4. 部署後用手機測試借閱及選填綁定。提醒只適用於完成綁定的借閱，沿用每天台灣時間上午 9 點的 Vercel 排程。距應還日期 3 個日曆日且尚未歸還時會提醒一次。同一 LINE 使用者同日到期的書會合併。
 
 程式只在 LINE 回報每月額度為 200 則時發送，額度用完即停止。若發送結果因連線中斷無法確認，該批次不會自動重發，以免重複提醒。
 
 ## LINE 預約通知
 
-執行 `supabase/add-line-reservations.sql` 後，借出名單可透過同一個 LINE Login 頻道完成預約。書籍歸還時會依預約順序使用 LINE 通知，與逾期提醒共用免費額度。舊的 Email 預約資料無法自動換成 LINE 帳號，可透過借出名單重新預約。
+執行 `supabase/add-line-reservations.sql` 後，借出名單可透過同一個 LINE Login 頻道完成預約。書籍歸還時會依預約順序使用 LINE 通知，與到期前提醒共用免費額度。舊的 Email 預約資料無法自動換成 LINE 帳號，可透過借出名單重新預約。

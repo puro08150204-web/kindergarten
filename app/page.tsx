@@ -19,7 +19,7 @@ type BorrowSuccess = {
   lineBindingUrl: string | null;
 } | null;
 
-const reminderTiming = "到期前 3 天提醒，逾期未還再提醒一次。";
+const reminderTiming = "每次到期前 3 天提醒一次。";
 
 function BorrowReceipt({ receipt }: { receipt: NonNullable<BorrowSuccess> }) {
   const { dueDate, titles, lineBindingUrl } = receipt;
