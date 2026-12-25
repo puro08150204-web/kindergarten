@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { readRenewalTicket } from "@/lib/line-renewal-ticket";
-import { renewalBlockReason, renewLoan } from "@/lib/loan-renewal";
+import { renewalBlockReason, renewedDueDate, renewLoan } from "@/lib/loan-renewal";
+import { lineConfig } from "@/lib/line";
+import { notifyAvailableReservations } from "@/lib/reservation-notifications";
 import { getAdminSupabase } from "@/lib/supabase";
 
 const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -17,7 +19,12 @@ export async function POST(request: NextRequest) {
   if (typeof payload?.ticket !== "string" || payload.ticket.length > 2048) {
     return renewalError("續借連結無效或已過期。", 403);
   }
-  const { loanId } = payload;
+  const { loanId, returnLoanIds } = payload;
+  if (returnLoanIds !== undefined && (loanId !== undefined || !Array.isArray(returnLoanIds) ||
+    !returnLoanIds.length || returnLoanIds.some(id => typeof id !== "string" || !uuidPattern.test(id)) ||
+    new Set(returnLoanIds).size !== returnLoanIds.length)) {
+    return renewalError("請重新選擇已放回書櫃的書。", 400);
+  }
   if (loanId !== undefined && (typeof loanId !== "string" || !uuidPattern.test(loanId))) {
     return renewalError("無效的借閱編號。", 400);
   }
@@ -27,6 +34,21 @@ export async function POST(request: NextRequest) {
     if (!ticket) return renewalError("續借連結無效或已過期。", 403);
     const supabase = getAdminSupabase();
     const overdueOnly = ticket.kind === "overdue";
+    if (returnLoanIds !== undefined) {
+      if (!ticket.canReturn) return renewalError("請從借書系統的還書頁辦理歸還。", 403);
+      const { data, error } = await supabase.rpc("return_line_reminder_books", {
+        reminder_id: ticket.claim, due_soon: !overdueOnly, selected_ids: returnLoanIds
+      });
+      if (error?.message === "invalid_reminder_selection") {
+        return renewalError("借閱狀態已變更，請重新確認還書清單。", 409);
+      }
+      if (error || !Array.isArray(data) || data.length !== returnLoanIds.length) throw error ?? new Error("Invalid return result");
+      const returned: { book_id: string; loan_id: string }[] = data;
+      const result = await notifyAvailableReservations(supabase, lineConfig()?.botToken, returned.map(row => row.book_id));
+      return NextResponse.json({
+        ok: true, returnedIds: returned.map(row => row.loan_id), notification_errors: result.errors
+      }, privateResponse);
+    }
     const query = supabase.from("loan_line_reminders").select(loanFields)
       .eq(overdueOnly ? "reminder_claim" : "due_soon_claim", ticket.claim);
 
@@ -50,10 +72,13 @@ export async function POST(request: NextRequest) {
       const reason = !overdueOnly && loan.due_at !== row.due_soon_for
         ? changedDueDate
         : await renewalBlockReason(supabase, loan, overdueOnly);
-      return { id: loan.id, title: book.title, due_at: loan.due_at, canRenew: !reason, reason: reason ?? undefined };
+      return {
+        id: loan.id, title: book.title, due_at: loan.due_at, returned: Boolean(loan.returned_at),
+        canRenew: !reason, reason: reason ?? undefined, renewal_due_at: reason ? undefined : renewedDueDate(loan.due_at)
+      };
     }));
-    return NextResponse.json({ loans }, privateResponse);
+    return NextResponse.json({ loans, canReturn: ticket.canReturn }, privateResponse);
   } catch {
-    return renewalError("系統暫時無法處理續借，請稍後再試。", 500);
+    return renewalError("系統暫時無法處理借閱，請稍後再試。", 500);
   }
 }

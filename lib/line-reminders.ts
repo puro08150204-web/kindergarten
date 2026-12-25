@@ -3,7 +3,9 @@ import { createRenewalTicket, type RenewalKind } from "@/lib/line-renewal-ticket
 import { getAdminSupabase } from "@/lib/supabase";
 
 const endpoint = "https://api.line.me/v2/bot/message";
-const taiwanDate = new Intl.DateTimeFormat("zh-TW", { timeZone: "Asia/Taipei", dateStyle: "short" });
+const taiwanDate = new Intl.DateTimeFormat("zh-TW", {
+  timeZone: "Asia/Taipei", month: "long", day: "numeric", weekday: "short"
+});
 const dayMs = 24 * 60 * 60 * 1000;
 const taipeiOffsetMs = 8 * 60 * 60 * 1000;
 const haltStatuses = [401, 403, 429];
@@ -12,9 +14,16 @@ type ReminderBook = { title: string; due_at: string };
 type ReminderConfig = { botToken: string; callback: string; secret: string };
 
 function formatReminderBooks(intro: string, books: ReminderBook[]) {
-  const lines = books.map((book) => `・${book.title}（應還 ${taiwanDate.format(new Date(book.due_at))}）`);
-  const fullText = intro + "\n\n" + lines.join("\n");
-  return fullText.length > 4900 ? fullText.slice(0, 4800) + "\n…請至借書系統查看其餘書籍。" : fullText;
+  const groups = new Map<string, string[]>();
+  for (const book of books) {
+    const date = taiwanDate.format(new Date(book.due_at));
+    const titles = groups.get(date) ?? [];
+    titles.push("・" + book.title);
+    groups.set(date, titles);
+  }
+  const lines = Array.from(groups, ([date, titles]) => "應還日 " + date + "\n" + titles.join("\n"));
+  const fullText = intro + "\n\n" + lines.join("\n\n");
+  return fullText.length > 4900 ? fullText.slice(0, 4800).replace(/[\uD800-\uDBFF]$/, "") + "\n…請查看還書清單。" : fullText;
 }
 
 export function formatLineOverdueReminder(books: ReminderBook[]) {
@@ -22,7 +31,7 @@ export function formatLineOverdueReminder(books: ReminderBook[]) {
 }
 
 export function formatLineDueSoonReminder(books: ReminderBook[]) {
-  return formatReminderBooks("借書即將到期提醒\n以下書籍將於 3 天後到期，請記得在到期日前歸還。", books);
+  return formatReminderBooks("借書即將到期提醒\n3 天後到期，共 " + books.length + " 本。", books);
 }
 
 export async function remainingFreeLineMessages(headers: { Authorization: string }) {
@@ -49,6 +58,12 @@ export function pushLineReminder(
   kind: RenewalKind = "overdue"
 ) {
   const heading = kind === "due-soon" ? "借書即將到期提醒" : "借書逾期提醒";
+  const returnUrl = renewalUrl ? new URL(renewalUrl) : null;
+  if (returnUrl) {
+    const fragment = new URLSearchParams(returnUrl.hash.slice(1));
+    fragment.set("view", "return");
+    returnUrl.hash = fragment.toString();
+  }
   const lineMessage = renewalUrl ? {
     type: "flex",
     altText: kind === "due-soon" ? "借書即將到期提醒｜3 天後到期，可按續借。" :
@@ -63,10 +78,12 @@ export function pushLineReminder(
         ]
       },
       footer: {
-        type: "box", layout: "vertical",
+        type: "box", layout: "vertical", spacing: "sm",
         contents: [
           { type: "button", style: "primary", color: "#28664B", height: "sm",
-            action: { type: "uri", label: "續借", uri: renewalUrl } }
+            action: { type: "uri", label: "選書續借 30 天", uri: renewalUrl } },
+          { type: "button", style: "secondary", height: "sm",
+            action: { type: "uri", label: "查看還書清單", uri: returnUrl?.href } }
         ]
       }
     }

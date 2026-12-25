@@ -5,6 +5,11 @@ type RenewableLoan = { id: string; book_id: string; due_at: string; returned_at:
 
 const renewalDays = 30;
 
+export function renewedDueDate(dueAt: string) {
+  const baseTime = Math.max(Date.now(), new Date(dueAt).getTime());
+  return new Date(baseTime + renewalDays * 24 * 60 * 60 * 1000).toISOString();
+}
+
 export async function renewalBlockReason(supabase: Supabase, loan: RenewableLoan, overdueOnly = false) {
   if (loan.returned_at) return "這筆借閱已歸還，無法續借。";
   if (overdueOnly && new Date(loan.due_at).getTime() >= Date.now()) {
@@ -24,8 +29,7 @@ export async function renewLoan(supabase: Supabase, loan: RenewableLoan, overdue
   const reason = await renewalBlockReason(supabase, loan, overdueOnly);
   if (reason) return { ok: false, error: reason } as const;
 
-  const baseTime = Math.max(Date.now(), new Date(loan.due_at).getTime());
-  const dueAt = new Date(baseTime + renewalDays * 24 * 60 * 60 * 1000).toISOString();
+  const dueAt = renewedDueDate(loan.due_at);
   const { data, error } = await supabase.from("loans")
     .update({ due_at: dueAt })
     .eq("id", loan.id)

@@ -1,11 +1,12 @@
 "use client";
 
-import { Bell, BookOpen, Camera, Check, ChevronDown, ClipboardList, RefreshCw, RotateCcw, Search, X } from "lucide-react";
+import { Bell, BookOpen, CalendarPlus, Camera, Check, ChevronDown, ClipboardList, RefreshCw, RotateCcw, Search, X } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge, Button, Field, Notice, inputClass } from "@/components/ui";
 import { formatTaiwanDate } from "@/lib/dates";
 import { borrowerTypes } from "@/lib/borrowers";
+import { loanCalendar, taipeiDueDate } from "@/lib/loan-calendar";
 import type { Book, LoanWithComputedStatus } from "@/lib/types";
 
 type Message = { tone: "good" | "bad"; text: string } | null;
@@ -13,11 +14,62 @@ const bookStages = ["幼兒階段", "國小階段", "國高中階段"];
 const pageSize = 20;
 
 type BorrowSuccess = {
-  dueAt: string;
-  lineId: string;
+  dueDate: string | null;
   titles: string[];
   lineBindingUrl: string | null;
 } | null;
+
+const reminderTiming = "到期前 3 天提醒，逾期未還再提醒一次。";
+
+function BorrowReceipt({ receipt }: { receipt: NonNullable<BorrowSuccess> }) {
+  const { dueDate, titles, lineBindingUrl } = receipt;
+  const [calendarUrl, setCalendarUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!dueDate) return;
+    const calendar = new Blob([loanCalendar(dueDate, titles)], { type: "text/calendar;charset=utf-8" });
+    const url = URL.createObjectURL(calendar);
+    setCalendarUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [dueDate, titles]);
+
+  return (
+    <section className="mt-3 grid gap-4 rounded-md bg-white p-5 shadow-soft" aria-label="借閱明細">
+      <div role="status" className="grid gap-2">
+        <h2 className="flex items-center gap-2 text-lg font-bold text-leaf">
+          <Check size={20} aria-hidden="true" />借閱成功
+        </h2>
+        {dueDate && (
+          <p className="flex flex-wrap items-baseline gap-x-3 text-sm font-medium text-ink/70">
+            應還日期
+            <time dateTime={dueDate} className="text-3xl font-bold tabular-nums text-ink">
+              {dueDate.replace(/-/g, "/")}
+            </time>
+          </p>
+        )}
+        <ul className="grid gap-1 text-sm text-ink">
+          {titles.map((title, index) => <li key={index} className="break-words">{title}</li>)}
+        </ul>
+      </div>
+      {lineBindingUrl && (
+        <div className="grid gap-2 border-t border-ink/10 pt-4">
+          <a className="tap inline-flex items-center justify-center gap-2 rounded-md bg-leaf px-4 py-3 font-semibold text-white" href={lineBindingUrl}>
+            <Bell size={18} aria-hidden="true" />開啟 LINE 還書提醒（選填）
+          </a>
+          <p className="text-sm text-ink/70">{reminderTiming}</p>
+        </div>
+      )}
+      {calendarUrl && (
+        <div className="grid gap-2">
+          <a className="tap inline-flex items-center justify-center gap-2 rounded-md border border-ink/15 px-4 py-2 text-sm font-semibold text-ink" href={calendarUrl} download="book-return.ics">
+            <CalendarPlus size={18} aria-hidden="true" />加入手機行事曆
+          </a>
+          <p className="text-sm text-ink/70">下載後開啟檔案，將應還日期加入行事曆。</p>
+        </div>
+      )}
+    </section>
+  );
+}
 
 type BarcodeDetectorConstructor = new (options?: { formats?: string[] }) => {
   detect: (source: HTMLVideoElement) => Promise<Array<{ rawValue?: string }>>;
@@ -276,7 +328,7 @@ export default function HomePage() {
     const result = reservation ?? url.searchParams.get("lineReminder");
     if (!result) return;
     const messages: Record<string, string> = {
-      enabled: "這次借閱的 LINE 逾期提醒已開啟。",
+      enabled: "LINE 還書提醒已開啟。" + reminderTiming,
       friend: "尚未開啟提醒。請在 LINE 授權時加入園方官方帳號。",
       cancelled: "已取消 LINE 授權，借閱仍然有效。",
       expired: "LINE 綁定連結已逾時，借閱仍然有效。",
@@ -449,6 +501,8 @@ export default function HomePage() {
     setLoading(true);
     setMessage(null);
     setBorrowSuccess(null);
+    setLineNotice(null);
+    setLineRetryUrl(null);
     try {
       const response = await fetch("/api/borrow", {
         method: "POST",
@@ -458,8 +512,7 @@ export default function HomePage() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
       setBorrowSuccess({
-        dueAt: data.loans?.[0]?.due_at ?? new Date().toISOString(),
-        lineId: borrower.borrower_line_id,
+        dueDate: taipeiDueDate(data.loans?.[0]?.due_at),
         lineBindingUrl: data.lineBindingUrl ?? null,
         titles: selectedBooks.map((book) => book.title)
       });
@@ -468,7 +521,6 @@ export default function HomePage() {
       setBorrower({ borrower_last_name: "", borrower_line_id: "", borrower_type: "", child_class: "" });
       await loadBooks();
       await loadPublicLoans();
-      setMessage({ tone: "good", text: "借閱成功。" });
     } catch (error) {
       setMessage({ tone: "bad", text: error instanceof Error ? error.message : "借閱失敗。" });
     } finally {
@@ -610,21 +662,7 @@ export default function HomePage() {
           重新確認 LINE 好友狀態
         </a>
       )}
-      {borrowSuccess && (
-        <div className="mt-3 grid gap-2 rounded-md bg-white p-4 shadow-soft">
-          <h2 className="text-lg font-bold text-leaf">借閱成功</h2>
-          <p className="text-sm text-ink/70">Line ID：{borrowSuccess.lineId}</p>
-          <p className="text-sm text-ink/70">到期日：{formatTaiwanDate(borrowSuccess.dueAt)}</p>
-          <div className="rounded-md bg-sky/[0.45] p-3 text-sm text-ink">
-            {borrowSuccess.titles.join("、")}
-          </div>
-          {borrowSuccess.lineBindingUrl && (
-            <a className="w-fit rounded-md bg-leaf px-4 py-2 text-sm font-semibold text-white" href={borrowSuccess.lineBindingUrl}>
-              加好友並開啟 LINE 提醒（選填）
-            </a>
-          )}
-        </div>
-      )}
+      {tab === "borrow" && borrowSuccess && <BorrowReceipt receipt={borrowSuccess} />}
 
       {tab === "catalog" ? (
         <section className="mt-4 grid gap-4 md:pb-8">
@@ -779,7 +817,7 @@ export default function HomePage() {
                   <Field label="姓名">
                     <input className={inputClass} value={borrower.borrower_last_name} onChange={(event) => setBorrower({ ...borrower, borrower_last_name: event.target.value })} />
                   </Field>
-                  <Field label="Line ID">
+                  <Field label="Line ID（用於核對借閱數量）">
                     <input
                       className={inputClass}
                       value={borrower.borrower_line_id}
