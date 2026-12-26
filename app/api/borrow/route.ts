@@ -4,12 +4,18 @@ import { badRequest, serverError } from "@/lib/errors";
 import { getAdminSupabase } from "@/lib/supabase";
 import { encodeBorrowerGroup, isBorrowerType } from "@/lib/borrowers";
 import { bindingCookie, bindingTicket, lineConfig } from "@/lib/line";
+import { getDevice } from "@/lib/line-device";
 
 export async function POST(request: NextRequest) {
   try {
     const payload = await request.json();
     const borrowerLastName = payload.borrower_last_name?.trim();
-    const borrowerLineId = payload.borrower_line_id?.trim();
+    const config = lineConfig();
+    const device = config && payload.useRememberedLine === true ? await getDevice(request) : null;
+    if (payload.useRememberedLine === true && (!device || device.name !== borrowerLastName)) {
+      return badRequest("請確認原借閱人姓名，或切換借閱人後填寫 LINE ID。");
+    }
+    const borrowerLineId = device?.lineId ?? payload.borrower_line_id?.trim();
     const childClass = payload.child_class?.trim();
     const borrowerType = payload.borrower_type;
     const bookIds = Array.isArray(payload.book_ids) ? payload.book_ids.filter(Boolean) : [];
@@ -84,10 +90,15 @@ export async function POST(request: NextRequest) {
       .in("id", bookIds);
 
     if (updateError) throw updateError;
-    const config = lineConfig();
-    const binding = config && bindingTicket(loans.map((loan) => loan.id), config.secret);
+    const ids = loans.map(loan => loan.id);
+    const automatic = device && await supabase.rpc("bind_line_device_loans", {
+      loan_ids: ids, device_key: device.key, verified_user: null
+    });
+    const lineEnabled = automatic?.data === true;
+    const binding = config && !lineEnabled && bindingTicket(ids, config.secret);
     const response = NextResponse.json({
       loans,
+      lineEnabled,
       lineBindingUrl: binding ? "/api/line/start?state=" + binding.state : null
     });
     if (binding) response.cookies.set(bindingCookie, binding.ticket, {

@@ -140,6 +140,7 @@ async function dueSoonRecipients(supabase: ReturnType<typeof getAdminSupabase>, 
   for (let offset = 0; users.size < limit && Date.now() < deadline; offset += pageSize) {
     const { data, error } = await supabase.from("loan_line_reminders")
       .select("line_user_id, due_soon_for, loans!inner(due_at, returned_at)")
+      .eq("enabled", true)
       .is("loans.returned_at", null)
       .gte("loans.due_at", start.toISOString()).lt("loans.due_at", end.toISOString())
       .order("loan_id").range(offset, offset + pageSize - 1);

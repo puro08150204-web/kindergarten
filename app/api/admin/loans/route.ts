@@ -18,13 +18,13 @@ export async function GET(request: NextRequest) {
       return mode === "all" ? query : query.is("returned_at", null);
     }
 
-    const { data, error } = await queryLoans(`${loanFields}, line_binding:loan_line_reminders(loan_id)`);
+    const { data, error } = await queryLoans(`${loanFields}, line_binding:loan_line_reminders(enabled)`);
     const missingBindingRelation = error?.code === "PGRST200" && error.message.includes("loan_line_reminders");
     if (error && !missingBindingRelation) throw error;
 
     let loanRows = (data ?? []).map(({ line_binding, ...loan }) => ({
       ...loan,
-      line_reminder_enabled: Array.isArray(line_binding) ? line_binding.length > 0 : Boolean(line_binding)
+      line_reminder_enabled: Boolean((Array.isArray(line_binding) ? line_binding[0] : line_binding)?.enabled)
     }));
     if (missingBindingRelation) {
       const { data: fallback, error: fallbackError } = await queryLoans(loanFields);

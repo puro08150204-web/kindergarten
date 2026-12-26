@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { get as httpsGet } from "node:https";
 import { bindingCookie, lineConfig, lineResultKey, readBinding } from "@/lib/line";
 import { getAdminSupabase } from "@/lib/supabase";
+import { newDevice, setDevice } from "@/lib/line-device";
 
 function checkBotProfile(userId: string, authorization: string) {
   // Avoid Next.js fetch tracing for the endpoint whose path contains a user ID.
@@ -91,6 +92,17 @@ export async function GET(request: NextRequest) {
         return finish("available", true);
       }
       return finish(error ? "failed" : "enabled", true);
+    }
+
+    if (binding.remember) {
+      const device = newDevice();
+      const { data, error } = await supabase.rpc("bind_line_device_loans", {
+        loan_ids: binding.ids, device_key: device.key, verified_user: userId
+      });
+      if (error || data !== true) return finish("failed", true);
+      const response = finish("remembered", true);
+      setDevice(response, device.value);
+      return response;
     }
 
     const { data, error } = await supabase.from("loan_line_reminders")

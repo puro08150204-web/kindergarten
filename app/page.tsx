@@ -17,12 +17,14 @@ type BorrowSuccess = {
   dueDate: string | null;
   titles: string[];
   lineBindingUrl: string | null;
+  lineEnabled: boolean;
 } | null;
 
 const reminderTiming = "每次到期前 3 天提醒一次。";
 
-function BorrowReceipt({ receipt }: { receipt: NonNullable<BorrowSuccess> }) {
+function BorrowReceipt({ receipt, canRemember }: { receipt: NonNullable<BorrowSuccess>; canRemember: boolean }) {
   const { dueDate, titles, lineBindingUrl } = receipt;
+  const [remember, setRemember] = useState(false);
   const [calendarUrl, setCalendarUrl] = useState<string | null>(null);
 
   useEffect(() => {
@@ -51,9 +53,17 @@ function BorrowReceipt({ receipt }: { receipt: NonNullable<BorrowSuccess> }) {
           {titles.map((title, index) => <li key={index} className="break-words">{title}</li>)}
         </ul>
       </div>
+      {receipt.lineEnabled && <Notice>已自動開啟 LINE 還書提醒。{reminderTiming}</Notice>}
       {lineBindingUrl && (
         <div className="grid gap-2 border-t border-ink/10 pt-4">
-          <a className="tap inline-flex items-center justify-center gap-2 rounded-md bg-leaf px-4 py-3 font-semibold text-white" href={lineBindingUrl}>
+          {canRemember && (
+            <label className="flex items-center gap-3 py-2 text-sm">
+              <input type="checkbox" className="h-5 w-5 shrink-0 accent-leaf" checked={remember}
+                onChange={event => setRemember(event.target.checked)} />
+              記住此裝置，之後借書自動開啟提醒（限個人裝置）
+            </label>
+          )}
+          <a className="tap inline-flex items-center justify-center gap-2 rounded-md bg-leaf px-4 py-3 font-semibold text-white" href={lineBindingUrl + (remember && canRemember ? "&remember=1" : "")}>
             <Bell size={18} aria-hidden="true" />開啟 LINE 還書提醒（選填）
           </a>
           <p className="text-sm text-ink/70">{reminderTiming}</p>
@@ -321,6 +331,33 @@ export default function HomePage() {
   const [borrowSuccess, setBorrowSuccess] = useState<BorrowSuccess>(null);
   const [lineNotice, setLineNotice] = useState<Message>(null);
   const [lineRetryUrl, setLineRetryUrl] = useState<string | null>(null);
+  const [remembered, setRemembered] = useState(false);
+  const [useRememberedLine, setUseRememberedLine] = useState(true);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/line/device", { cache: "no-store", signal: controller.signal })
+      .then(response => response.json())
+      .then(data => setRemembered(data.active === true))
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+
+  async function stopReminders() {
+    if (!window.confirm("關閉這位借閱人的 LINE 還書提醒？目前尚未發出的提醒也會停止。")) return;
+    setLoading(true);
+    try {
+      const response = await fetch("/api/line/device", { method: "POST" });
+      if (!response.ok) throw new Error();
+      setRemembered(false);
+      setBorrowSuccess(null);
+      setLineNotice({ tone: "good", text: "LINE 還書提醒已關閉。" });
+    } catch {
+      setLineNotice({ tone: "bad", text: "無法確認關閉結果，請重新整理。" });
+    } finally {
+      setLoading(false);
+    }
+  }
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -329,6 +366,7 @@ export default function HomePage() {
     if (!result) return;
     const messages: Record<string, string> = {
       enabled: "LINE 還書提醒已開啟。" + reminderTiming,
+      remembered: "LINE 還書提醒已開啟。此裝置下次借書會自動綁定。" + reminderTiming,
       friend: "尚未開啟提醒。請在 LINE 授權時加入園方官方帳號。",
       cancelled: "已取消 LINE 授權，借閱仍然有效。",
       expired: "LINE 綁定連結已逾時，借閱仍然有效。",
@@ -344,7 +382,7 @@ export default function HomePage() {
       available: "這本書目前可直接借閱，不需要預約。"
     };
     const notices = reservation ? reservationMessages : messages;
-    setLineNotice({ tone: result === "enabled" ? "good" : "bad", text: notices[result] ?? notices.failed });
+    setLineNotice({ tone: result === "enabled" || result === "remembered" ? "good" : "bad", text: notices[result] ?? notices.failed });
     setLineRetryUrl(result === "friend"
       ? (reservation ? "/api/line/start?retry=1&flow=reservation" : "/api/line/start?retry=1")
       : null);
@@ -507,13 +545,14 @@ export default function HomePage() {
       const response = await fetch("/api/borrow", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...borrower, book_ids: selectedBookIds })
+        body: JSON.stringify({ ...borrower, book_ids: selectedBookIds, useRememberedLine: remembered && useRememberedLine })
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
       setBorrowSuccess({
         dueDate: taipeiDueDate(data.loans?.[0]?.due_at),
         lineBindingUrl: data.lineBindingUrl ?? null,
+        lineEnabled: data.lineEnabled === true,
         titles: selectedBooks.map((book) => book.title)
       });
       setSelectedBookIds([]);
@@ -662,7 +701,15 @@ export default function HomePage() {
           重新確認 LINE 好友狀態
         </a>
       )}
-      {tab === "borrow" && borrowSuccess && <BorrowReceipt receipt={borrowSuccess} />}
+      {tab === "borrow" && remembered && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md bg-white px-4 py-2 text-sm">
+          <span>此裝置已開啟 LINE 自動提醒</span>
+          <button type="button" className="tap font-semibold text-leaf underline" disabled={loading} onClick={stopReminders}>
+            關閉提醒
+          </button>
+        </div>
+      )}
+      {tab === "borrow" && borrowSuccess && <BorrowReceipt receipt={borrowSuccess} canRemember={!remembered} />}
 
       {tab === "catalog" ? (
         <section className="mt-4 grid gap-4 md:pb-8">
@@ -817,13 +864,19 @@ export default function HomePage() {
                   <Field label="姓名">
                     <input className={inputClass} value={borrower.borrower_last_name} onChange={(event) => setBorrower({ ...borrower, borrower_last_name: event.target.value })} />
                   </Field>
-                  <Field label="Line ID（用於核對借閱數量）">
+                  {remembered && (
+                    <button type="button" className="tap text-left text-sm font-semibold text-leaf underline"
+                      disabled={loading} onClick={() => setUseRememberedLine(!useRememberedLine)}>
+                      {useRememberedLine ? "換人借書，改填 LINE ID" : "使用已綁定的 LINE"}
+                    </button>
+                  )}
+                  {(!remembered || !useRememberedLine) && <Field label="Line ID（用於核對借閱數量）">
                     <input
                       className={inputClass}
                       value={borrower.borrower_line_id}
                       onChange={(event) => setBorrower({ ...borrower, borrower_line_id: event.target.value })}
                     />
-                  </Field>
+                  </Field>}
                   <Field label="身份">
                     <select
                       className={inputClass}
@@ -849,7 +902,7 @@ export default function HomePage() {
                   loading ||
                   selectedBookIds.length === 0 ||
                   !borrower.borrower_last_name.trim() ||
-                  !borrower.borrower_line_id.trim() ||
+                  (!(remembered && useRememberedLine) && !borrower.borrower_line_id.trim()) ||
                   !borrower.borrower_type ||
                   (borrower.borrower_type === "在校生家長" && !borrower.child_class.trim())
                 }
