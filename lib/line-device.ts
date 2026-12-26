@@ -16,7 +16,13 @@ export function deviceKey(request: NextRequest) {
 }
 
 export function setDevice(response: NextResponse, value: string) {
-  response.cookies.set(cookie, value, { ...options, maxAge: value ? 180 * 86400 : 0 });
+  // Browsers limit cookie lifetimes. Refresh an active device on each visit.
+  response.cookies.set(cookie, value, { ...options, maxAge: value ? 400 * 86400 : 0 });
+}
+
+export function refreshDevice(request: NextRequest, response: NextResponse) {
+  const value = request.cookies.get(cookie)?.value;
+  if (value) setDevice(response, value);
 }
 
 export async function getDevice(request: NextRequest) {

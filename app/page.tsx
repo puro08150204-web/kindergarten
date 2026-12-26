@@ -22,9 +22,8 @@ type BorrowSuccess = {
 
 const reminderTiming = "每次到期前 3 天提醒一次。";
 
-function BorrowReceipt({ receipt, canRemember }: { receipt: NonNullable<BorrowSuccess>; canRemember: boolean }) {
+function BorrowReceipt({ receipt, autoBind }: { receipt: NonNullable<BorrowSuccess>; autoBind: boolean }) {
   const { dueDate, titles, lineBindingUrl } = receipt;
-  const [remember, setRemember] = useState(false);
   const [calendarUrl, setCalendarUrl] = useState<string | null>(null);
 
   useEffect(() => {
@@ -56,17 +55,12 @@ function BorrowReceipt({ receipt, canRemember }: { receipt: NonNullable<BorrowSu
       {receipt.lineEnabled && <Notice>已自動開啟 LINE 還書提醒。{reminderTiming}</Notice>}
       {lineBindingUrl && (
         <div className="grid gap-2 border-t border-ink/10 pt-4">
-          {canRemember && (
-            <label className="flex items-center gap-3 py-2 text-sm">
-              <input type="checkbox" className="h-5 w-5 shrink-0 accent-leaf" checked={remember}
-                onChange={event => setRemember(event.target.checked)} />
-              記住此裝置，之後借書自動開啟提醒（限個人裝置）
-            </label>
-          )}
-          <a className="tap inline-flex items-center justify-center gap-2 rounded-md bg-leaf px-4 py-3 font-semibold text-white" href={lineBindingUrl + (remember && canRemember ? "&remember=1" : "")}>
+          <a className="tap inline-flex items-center justify-center gap-2 rounded-md bg-leaf px-4 py-3 font-semibold text-white" href={lineBindingUrl}>
             <Bell size={18} aria-hidden="true" />開啟 LINE 還書提醒（選填）
           </a>
-          <p className="text-sm text-ink/70">{reminderTiming}</p>
+          <p className="text-sm text-ink/70">
+            {reminderTiming}{autoBind ? "授權後，這個瀏覽器會自動綁定下次借閱，直到你關閉提醒。" : "這次只綁定本次借閱。"}
+          </p>
         </div>
       )}
       {calendarUrl && (
@@ -709,7 +703,7 @@ export default function HomePage() {
           </button>
         </div>
       )}
-      {tab === "borrow" && borrowSuccess && <BorrowReceipt receipt={borrowSuccess} canRemember={!remembered} />}
+      {tab === "borrow" && borrowSuccess && <BorrowReceipt receipt={borrowSuccess} autoBind={!remembered} />}
 
       {tab === "catalog" ? (
         <section className="mt-4 grid gap-4 md:pb-8">

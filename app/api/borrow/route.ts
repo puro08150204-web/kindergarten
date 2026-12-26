@@ -11,7 +11,8 @@ export async function POST(request: NextRequest) {
     const payload = await request.json();
     const borrowerLastName = payload.borrower_last_name?.trim();
     const config = lineConfig();
-    const device = config && payload.useRememberedLine === true ? await getDevice(request) : null;
+    const savedDevice = config && await getDevice(request);
+    const device = payload.useRememberedLine === true ? savedDevice : null;
     if (payload.useRememberedLine === true && (!device || device.name !== borrowerLastName)) {
       return badRequest("請確認原借閱人姓名，或切換借閱人後填寫 LINE ID。");
     }
@@ -95,7 +96,7 @@ export async function POST(request: NextRequest) {
       loan_ids: ids, device_key: device.key, verified_user: null
     });
     const lineEnabled = automatic?.data === true;
-    const binding = config && !lineEnabled && bindingTicket(ids, config.secret);
+    const binding = config && !lineEnabled && bindingTicket(ids, config.secret, "loan", !savedDevice);
     const response = NextResponse.json({
       loans,
       lineEnabled,

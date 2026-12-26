@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { deviceKey, getDevice, setDevice } from "@/lib/line-device";
+import { deviceKey, getDevice, refreshDevice, setDevice } from "@/lib/line-device";
 import { lineConfig } from "@/lib/line";
 import { getAdminSupabase } from "@/lib/supabase";
 
@@ -7,7 +7,10 @@ const options = { headers: { "Cache-Control": "private, no-store" } };
 
 export async function GET(request: NextRequest) {
   try {
-    return NextResponse.json({ active: Boolean(lineConfig() && await getDevice(request)) }, options);
+    const active = Boolean(lineConfig() && await getDevice(request));
+    const response = NextResponse.json({ active }, options);
+    if (active) refreshDevice(request, response);
+    return response;
   } catch {
     return NextResponse.json({ error: "無法確認提醒設定。" }, { status: 503 });
   }
